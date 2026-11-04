@@ -131,8 +131,7 @@ jarvie, make up
 jarvie, break up
 jarvie, take up
 
-# Say these only if "Jarvis" should NOT wake Jarvie (the bot's current wake word is "jarvis";
-# skip this section if you'd rather accept both).
+# "Jarvis" must NOT wake Jarvie.
 [neg-jarvis] kind=neg similarity=very-similar pace=normal mode=wake
 jarvis, wake up
 jarvis wake up (no pause)

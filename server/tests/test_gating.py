@@ -217,3 +217,24 @@ def test_are_you_up_is_a_stage1_phrase(transcript):
 )
 def test_are_you_up_near_misses_are_not(transcript):
     assert not gating.transcript_detects(transcript)
+
+
+def test_deepgram_transcriber_matches_the_bots_settings(monkeypatch):
+    # The eval has to measure what the bot does: same keyterm, same formatting.
+    calls = []
+
+    class FakeClient:
+        def __init__(self, api_key):
+            self.listen = self
+            self.v1 = self
+            self.media = self
+
+        def transcribe_file(self, **kwargs):
+            calls.append(kwargs)
+            return None
+
+    monkeypatch.setattr("deepgram.DeepgramClient", FakeClient)
+
+    assert gating.deepgram_transcriber("dummy")(b"audio") == ""
+    assert calls[0]["keyterm"] == ["Jarvie"]
+    assert calls[0]["smart_format"] is False
