@@ -117,6 +117,25 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11+.
 Local data (the deadlines database and Google credentials) lives in `~/jarvie-data/`, outside the
 repo.
 
+## Usage bars
+
+The voice client (`http://localhost:7860/client`) has a **Usage** button in the bottom-left corner.
+Click it for one bar per service, click a row for details, and use **Refresh** to re-check. Nothing
+here calls a model, so it spends no tokens. Readings are cached for 5 minutes, and only fetched
+while the page is open.
+
+| Bar | What it shows | Needs |
+|---|---|---|
+| Deepgram | Balance left, from Deepgram | `DEEPGRAM_API_KEY`, which may need billing permission. `DEEPGRAM_PROJECT_ID` picks a project if the key sees several |
+| OpenAI | Spend this month | `OPENAI_ADMIN_KEY` (an admin key). OpenAI has no balance API, so type your own limit |
+| Cartesia | Credits used this month | `CARTESIA_ADMIN_KEY` (`sk_car_admin_...`). The balance is only on Cartesia's site, so type your plan's credits |
+| Claude Code | 5-hour and 7-day % used | A `statusLine` in `~/.claude/settings.json` running `jarvie/usage/claude_statusline.py`. Updates only while an interactive session runs |
+| Codex | Plan limit windows | Signed in with ChatGPT. Uses `codex app-server`, which is experimental |
+
+Without an admin key, the OpenAI and Cartesia rows show only what this bot used since it started.
+Limits you type are stored in your browser. To check the numbers against each service's own site,
+run `.venv/bin/python -m jarvie.usage` from `server/`, which makes real account reads.
+
 ## Development
 
 From the repo root:
@@ -142,6 +161,7 @@ server/.venv/bin/ruff format server           # format
     │   ├── deadlines.py     # Deadline tracking (add/list/update/mute/complete)
     │   ├── db.py            # SQLite schema and connection
     │   ├── config.py        # Timezone and ~/jarvie-data paths
+    │   ├── usage/           # Usage bars on the voice client page
     │   └── tools.py         # Tools the LLM can call
     ├── tests/               # pytest suite
     ├── scratch/             # Throwaway experiments, not imported by the bot

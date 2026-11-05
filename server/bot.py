@@ -58,6 +58,7 @@ from jarvie.job_notices import JobWatcher, watch_jobs
 from jarvie.job_tools import JOB_TOOLS
 from jarvie.outreach.tools import OUTREACH_TOOLS
 from jarvie.tools import ALL_TOOLS, briefing, warmup
+from jarvie.usage.session import UsageObserver
 from jarvie.wake import AwakeAtStartWakePhrase
 from jarvie.wake_phrases import DEEPGRAM_KEYTERMS, STAGE2_PHRASES
 
@@ -153,7 +154,7 @@ async def run_bot(transport: BaseTransport):
             enable_metrics=True,
             enable_usage_metrics=True,
         ),
-        observers=[],
+        observers=[UsageObserver()],
     )
 
     # Say when a job search finishes, once nobody is talking. Spoken as written, not via the LLM.
@@ -248,6 +249,9 @@ async def bot(runner_args: RunnerArguments):
 
 
 if __name__ == "__main__":
-    from pipecat.runner.run import main
+    from pipecat.runner.run import app, main
 
+    from jarvie.usage.routes import register_usage_routes
+
+    register_usage_routes(app)  # the usage bars on /client; must come before main()
     main()
