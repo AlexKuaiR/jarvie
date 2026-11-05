@@ -29,7 +29,7 @@ from loguru import logger
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import LLMRunFrame
+from pipecat.frames.frames import LLMRunFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineParams, PipelineTask
@@ -54,6 +54,7 @@ from pipecat.turns.user_turn_strategies import (
 
 from jarvie.career.tools import CAREER_TOOLS
 from jarvie.config import TZ
+from jarvie.job_notices import JobWatcher, watch_jobs
 from jarvie.job_tools import JOB_TOOLS
 from jarvie.outreach.tools import OUTREACH_TOOLS
 from jarvie.tools import ALL_TOOLS, briefing, warmup
@@ -155,8 +156,36 @@ async def run_bot(transport: BaseTransport):
         observers=[],
     )
 
+    # Say when a job search finishes, once nobody is talking. Spoken as written, not via the LLM.
+    talking = set()
+    job_watcher = JobWatcher()
+    job_notice_task = None
+
+    def track_talking(aggregator, started, stopped, who):
+        @aggregator.event_handler(started)
+        async def on_started(*args):
+            talking.add(who)
+
+        @aggregator.event_handler(stopped)
+        async def on_stopped(*args):
+            talking.discard(who)
+
+    track_talking(user_aggregator, "on_user_turn_started", "on_user_turn_stopped", "user")
+    track_talking(user_aggregator, "on_user_turn_started", "on_user_turn_stop_timeout", "user")
+    track_talking(
+        assistant_aggregator, "on_assistant_turn_started", "on_assistant_turn_stopped", "bot"
+    )
+
+    async def speak_notice(text):
+        await task.queue_frames([TTSSpeakFrame(text)])
+
     @task.rtvi.event_handler("on_client_ready")
     async def on_client_ready(rtvi):
+        nonlocal job_notice_task
+        if job_notice_task is None:
+            job_notice_task = asyncio.create_task(
+                watch_jobs(job_watcher, speak_notice, lambda: bool(talking))
+            )
         # Kick off the conversation
         asyncio.create_task(warmup())
         brief = briefing()
@@ -178,7 +207,11 @@ async def run_bot(transport: BaseTransport):
 
     runner = PipelineRunner(handle_sigint=False)
 
-    await runner.run(task)
+    try:
+        await runner.run(task)
+    finally:
+        if job_notice_task is not None:
+            job_notice_task.cancel()
 
 
 async def bot(runner_args: RunnerArguments):

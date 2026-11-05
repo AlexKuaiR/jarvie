@@ -72,6 +72,7 @@ def test_web_search_runs_only_when_asked(prof):
         prof,
         agent,
         ai_score=0,
+        max_results=1,  # the one lab it finds is all it was asked for, so no follow-up search
         search_beyond_boards=True,
         include_companies=["Eli Lilly"],
         exclude_companies=["Merck"],

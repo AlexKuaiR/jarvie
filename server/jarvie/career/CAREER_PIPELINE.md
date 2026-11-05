@@ -195,8 +195,8 @@ Nothing is pushed.
   - No code files conflict, and I verified the merged result passes all tests.
 - **The worker runs one thing at a time.** While a long search runs (minutes), scheduled emails
   wait until it finishes. That's fine at 15 a day, but a send can be a few minutes late.
-- **Duplicate postings across sources:** the same job on Simplify and on Greenhouse has
-  different URLs, so it's saved twice.
+- **Duplicate postings across sources:** handled for new listings; see section 9 for what it
+  still misses.
 - **Resume auto-pick is keyword-based:** a "Quant Developer" posting tags both quant and
   software engineering; the title decides, and a tie goes to `default_resume`. Check the
   Resume line on a posting page before writing a letter, and pick one if it's wrong. The
@@ -236,6 +236,19 @@ Nothing is pushed.
   naming a company only ranks it first: it's searched only if its board is on your watchlist.
 - **Voice vs typed is a guess:** the model decides whether you typed or spoke an answer.
   Nothing depends on it; it's recorded for reference only.
+- **A search works toward the number you asked for.** A posting counts only once its row has a
+  fit score. One the model skips or fails on gets a second try, then is marked failed and replaced
+  by the next-best match (a saved posting first, then one past the cap). Failed postings stay saved
+  and unscored; score them later on demand. Scoring stops at the target, when candidates run out,
+  at the job budget, at 4 passes (`MAX_SCORING_ROUNDS`, since subscription runs cost $0), or after
+  2 failed model calls in a row. A shortfall leaves the job "done"; it fails only if nothing got
+  scored and a call errored. The result's `summary` says exactly what happened, and the chatbot
+  and the Jobs tab show it.
+- **Boards and web are capped separately.** Asking for 2 with web search on can give 2 from the
+  boards and up to 2 from the web. With no number given it's up to 25 from the boards and 8 from
+  the web. The web search gets one follow-up call if it comes back short.
+- **Only new postings count.** A search skips postings scored by earlier jobs, so a repeat moves
+  down the ranking. Saved-but-unscored postings stay eligible. The `ingest` command doesn't skip.
 - **A search that fails partway keeps what it saved:** for example, with no key, or when the
   budget runs out. Job-board postings are saved before scoring starts, so the job can show
   "failed" while new unscored postings appear. Re-running scores them.
@@ -333,3 +346,66 @@ Add `ANTHROPIC_API_KEY` and `HUNTER_API_KEY` to `server/.env`, start the worker 
 8. **Apply assistant**, after installing Chromium: run
    `.venv/bin/python -m jarvie.career.apply_assist <id>` for a Greenhouse posting. Review every
    field and submit yourself.
+
+## 9. Job posting search: issues and how they were resolved
+
+Status of each fix: tested with simulated models and job boards (`tests/test_career_phase2.py`,
+`tests/test_job_notices.py`). None has been confirmed on a real model run or in a live voice
+session yet.
+
+### Getting the number of postings asked for
+
+**Reported problem:** asking for 2 internships could leave only 1 enriched, with the job still
+marked "done". The underlying causes were found by reading the code and the first was reproduced
+in a test (`saved 2, scored 1`). Which one hit the original run wasn't determined.
+
+| Issue | Resolution |
+|---|---|
+| A posting the model skipped went unnoticed, and the CLI repair round only fixes calls that return an error | A posting counts only once its row has a fit score. Anything missing gets a second try |
+| Nothing replaced a posting that kept failing, because candidates past the cap were thrown away | `ingest` keeps a ranked `reserve`. A failed posting is replaced by a saved one not yet scored, then one from the reserve. The failed one stays saved and unscored |
+| One failed model call, such as a timeout, ended the whole search | The error is recorded against that chunk and the search continues. 2 failed calls in a row end scoring. If nothing got scored the job still fails with the error, so a missing sign-in stays obvious. Plan limits still requeue the job |
+| Repeat searches picked the same top matches and scored nothing new | Postings scored by earlier jobs are skipped and don't use the cap. Saved but unscored ones stay eligible |
+| A job rerun after a plan limit could score more than asked | A job's own earlier results count toward its number instead of being skipped |
+| The web search ignored the request and always allowed 8 | Its cap is the number you asked for, enforced in the tool as well as the prompt, with one follow-up call if short |
+| `unscored` and `scored` misreported, and some save rejections were never logged | `unscored` counts rows with no score, `scored` counts rows with one, and every rejection reaches `errors` |
+
+### Reporting what happened
+
+| Issue | Resolution |
+|---|---|
+| Nothing said a search came up short | Each result has a `summary` built from its counts in code, not written by a model |
+| The Jobs tab cut results off at 200 characters | It shows the summary when there is one |
+| The chatbot only reported when asked | `jarvie/job_notices.py` watches for finished searches and `bot.py` speaks the summary once nobody is talking. It goes straight to text-to-speech, so the voice model can't reword it and text from a posting can't act on the model as an instruction. It's added to the conversation so you can ask follow-ups |
+
+Limits: only `discover_postings` jobs are announced. A search that finishes while the bot is off
+isn't announced, because the watcher remembers in memory; `job_status` and the Jobs tab still have
+it. A long summary is read in full.
+
+### Issues raised by those fixes
+
+| Issue | Resolution |
+|---|---|
+| With the web cap tied to the number asked, the default of 25 would have made web searches much larger | Briefs now record whether you gave a number (`max_results_given`). With no number the web cap stays at 8 (`DEFAULT_WEB_CAP`), and the summary says no number was given. A number you say applies to both |
+| The same job on two boards was saved twice and could count as new | Listings match on company and title, ignoring case, punctuation and endings like "Inc.", unless both give locations and neither contains the other. Within a fetch one listing is kept, preferring the company's own board over Simplify. A listing of a job already saved reuses that row and fills in a missing description. Jobs scored under another listing count as already scored. A web result matching a saved job updates it and doesn't use the cap |
+| Retries and replacements use more model calls | Accepted, not removed: it's the cost of the fix. It's bounded at 4 scoring passes (`MAX_SCORING_ROUNDS`, each up to one call per 8 postings) and 2 web calls. Subscription runs cost $0 per call but count against plan limits |
+
+### Known limits
+
+- **Duplicates already in the database aren't merged.** That would change production data, so it
+  needs its own decision. New listings match the oldest row.
+- **Duplicate matching is deliberately cautious.** Lever and Ashby company names are board slugs, so
+  `janestreet` won't match "Jane Street Capital", and a reworded title counts as a different job.
+  In those cases you can still get both.
+- **Same title and overlapping location merge.** Two separate openings with an identical title in
+  the same place are treated as one.
+- **`add_posting` isn't deduplicated by role.** A link you add yourself only matches on its URL.
+- **On-demand scoring is unchanged.** "Score those three" has no reserve to draw from, and doesn't
+  retry or report per-posting failures.
+
+### Checks still needed on real runs
+
+1. Run a real search for 2 with AI scoring on and read the summary on the Jobs tab.
+2. With the bot running, start a search and confirm the spoken announcement arrives when nobody is
+   talking, doesn't cut anyone off, and that a follow-up question can see it. The text client should
+   also be checked, since the announcement is spoken text.
+

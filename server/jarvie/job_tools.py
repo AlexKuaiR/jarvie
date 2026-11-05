@@ -178,7 +178,9 @@ async def job_status(params: FunctionCallParams, job_id: int | None = None):
     Call this when the user asks "is my search done?" or "what did it find?". Leave
     job_id out for the five most recent jobs. If the result says the worker isn't
     running, say so: queued jobs won't start until it is. Summarize results briefly; for postings,
-    use list_postings to read them.
+    use list_postings to read them. If a result has a "summary", it says exactly what the search
+    did: tell the user all of it, including every failure and shortfall, and never call a search
+    that came up short complete.
 
     Args:
         job_id: A specific job, from submit_brief or another tool that started one.

@@ -1,0 +1,69 @@
+"""Tell the user out loud when a job search finishes, without waiting to be asked.
+
+The worker is a separate process, so the bot watches the jobs table. The words come from the
+job's own result and go straight to text-to-speech: the voice model can't reword them, and text
+from postings can't reach it as an instruction.
+"""
+
+import asyncio
+import sqlite3
+from collections.abc import Awaitable, Callable
+
+from loguru import logger
+
+from . import jobs
+
+ANNOUNCED_KINDS = ("discover_postings",)
+POLL_SECONDS = 5.0
+_FINISHED = ("done", "failed")
+_WINDOW = 50  # most recent jobs looked at; far more than can finish between two polls
+
+
+def notice_text(job: dict) -> str:
+    if job["status"] == "failed":
+        return f"Your job search failed: {job['error']}"
+    summary = (job["result"] or {}).get("summary")
+    return f"Your job search finished. {summary}" if summary else "Your job search finished."
+
+
+class JobWatcher:
+    """Finds searches that finished since it was created. Each finish is reported once.
+
+    Remembered in memory only, so a search that finishes while the bot is off isn't announced;
+    job_status and the dashboard still have it.
+    """
+
+    def __init__(self) -> None:
+        self._seen = {j["id"]: j["finished_at"] for j in self._finished()}
+
+    def _finished(self) -> list[dict]:
+        return [
+            j
+            for j in jobs.recent(_WINDOW)
+            if j["kind"] in ANNOUNCED_KINDS and j["status"] in _FINISHED
+        ]
+
+    def poll(self) -> list[dict]:
+        new = [j for j in self._finished() if self._seen.get(j["id"]) != j["finished_at"]]
+        self._seen.update({j["id"]: j["finished_at"] for j in new})
+        return sorted(new, key=lambda j: j["id"])
+
+
+async def watch_jobs(
+    watcher: JobWatcher,
+    speak: Callable[[str], Awaitable[None]],
+    is_busy: Callable[[], bool],
+    interval: float = POLL_SECONDS,
+) -> None:
+    """Announce finished searches whenever nobody is talking. Runs until cancelled."""
+    waiting: list[dict] = []
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            waiting += watcher.poll()
+        except sqlite3.Error as e:  # a locked database for a moment isn't fatal
+            logger.warning("job notices: couldn't read jobs: {}", e)
+        while waiting and not is_busy():
+            job = waiting.pop(0)
+            logger.info("job notices: announcing job {} ({})", job["id"], job["status"])
+            await speak(notice_text(job))

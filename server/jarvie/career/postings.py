@@ -107,6 +107,78 @@ def save(company: str, title: str, source: str, **fields) -> int:
         return cur.lastrowid
 
 
+_COMPANY_ENDINGS = re.compile(r"\b(inc|incorporated|llc|ltd|limited|corp|corporation|co|company)\b")
+
+
+def _squash(text: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def role_key(company: str, title: str) -> tuple[str, str]:
+    """What makes two listings the same job, ignoring case, punctuation and "Inc."."""
+    return _squash(_COMPANY_ENDINGS.sub(" ", company.lower())), _squash(title)
+
+
+def same_place(a: str | None, b: str | None) -> bool:
+    """False only when both give a location and neither contains the other."""
+    a, b = _squash(a), _squash(b)
+    return not a or not b or a in b or b in a
+
+
+def find_same_role(company: str, title: str, location: str | None, url: str | None) -> dict | None:
+    """A saved posting for this job under a different URL, or None. None too if this URL is
+    already saved, since save() then updates that row."""
+    key = role_key(company, title)
+    with connect() as conn:
+        rows = conn.execute("SELECT id, company, title, location, url, raw_text FROM postings")
+        match = None
+        for r in rows:
+            if url and r["url"] == url:
+                return None
+            if (
+                match is None
+                and role_key(r["company"], r["title"]) == key
+                and same_place(r["location"], location)
+            ):
+                match = dict(r)
+    return match
+
+
+def scored_roles(except_job: int | None = None) -> dict[tuple[str, str], list[str | None]]:
+    """Locations of already-scored postings, by role_key. except_job as in scored_urls."""
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT company, title, location FROM postings
+               WHERE fit_score IS NOT NULL
+                 AND (? IS NULL OR found_by_job IS NULL OR found_by_job != ?)""",
+            (except_job, except_job),
+        ).fetchall()
+    roles: dict[tuple[str, str], list[str | None]] = {}
+    for r in rows:
+        roles.setdefault(role_key(r["company"], r["title"]), []).append(r["location"])
+    return roles
+
+
+def scored_urls(urls: list[str], except_job: int | None = None) -> set[str]:
+    """Which of these URLs belong to postings that already have a fit score.
+
+    except_job leaves out that job's own postings, so a job that's run again (after a plan
+    limit, say) still counts what it scored the first time.
+    """
+    wanted = [u for u in urls if u]
+    if not wanted:
+        return set()
+    marks = ", ".join("?" for _ in wanted)
+    with connect() as conn:
+        rows = conn.execute(
+            f"""SELECT url FROM postings
+                WHERE url IN ({marks}) AND fit_score IS NOT NULL
+                  AND (? IS NULL OR found_by_job IS NULL OR found_by_job != ?)""",
+            (*wanted, except_job, except_job),
+        ).fetchall()
+    return {r["url"] for r in rows}
+
+
 def update(posting_id: int, **fields) -> bool:
     """Change fields of a saved posting by id (works for postings without a URL)."""
     if not fields:

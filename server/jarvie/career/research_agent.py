@@ -12,10 +12,22 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
-from ..llm import AgentModel, Usage, cached_system
+from ..cli_models import SubscriptionLimit
+from ..llm import AgentModel, LLMError, Usage, cached_system
 from . import postings
-from .ingest import criteria_from, ingest
+from .ingest import criteria_from, ingest, save_candidate
 from .profile import CareerProfile
+
+# Passes a search makes over its postings: enough to retry and replace, and a hard stop,
+# because subscription runs cost $0 and the job budget would never end them.
+MAX_SCORING_ROUNDS = 4
+# Tries a posting gets before it's marked failed and replaced.
+ATTEMPTS_PER_POSTING = 2
+# Failed model calls in a row that end scoring; past this it isn't one bad posting.
+MAX_FAILED_CALLS_IN_A_ROW = 2
+# Web results when you didn't give a number. Searches default to 25 board results, which
+# costs nothing; 25 from the web would be a much bigger model run than you asked for.
+DEFAULT_WEB_CAP = 8
 
 # Written-out definitions so scores mean the same thing on every run.
 RUBRIC = """\
@@ -79,12 +91,26 @@ def system_prompt(profile: CareerProfile) -> list[dict]:
 class SaveLog:
     saved: list[int] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    new: list[int] = field(default_factory=list)  # only tracked when there's a limit
+    already_known: list[int] = field(default_factory=list)
 
 
 def make_save_posting(
-    log: SaveLog, job_id: int | None, source: str, resume_names: tuple[str, ...] = ()
+    log: SaveLog,
+    job_id: int | None,
+    source: str,
+    resume_names: tuple[str, ...] = (),
+    limit: int | None = None,
 ):
-    """Build the save_posting tool the agent calls; it writes through postings.save()."""
+    """Build the save_posting tool the agent calls; it writes through postings.save().
+
+    limit caps new postings for a web search. Going over it returns "not saved", not an
+    error: the call wasn't wrong, so there's nothing for the model to repair.
+    """
+
+    def reject(reason: str) -> str:
+        log.errors.append(reason)
+        return f"error: {reason}"
 
     def save_posting(
         company: str,
@@ -164,14 +190,23 @@ def make_save_posting(
             if v is not None
         }
         if fit_score is not None and not 0 <= fit_score <= 1:
-            return "error: fit_score must be between 0 and 1"
+            return reject("fit_score must be between 0 and 1")
         if resume is not None and resume not in resume_names:
-            return f"error: resume must be one of {', '.join(resume_names) or 'none'}"
+            return reject(f"resume must be one of {', '.join(resume_names) or 'none'}")
+        if limit is not None and posting_id is None and url:
+            same = postings.find_same_role(company, title, location, url)
+            if same:  # found again under another link: update it, don't save it twice
+                posting_id = same["id"]
+        known = limit is not None and (
+            posting_id is not None or bool(url and postings.scored_urls([url], except_job=job_id))
+        )
+        if limit is not None and not known and len(set(log.new)) >= limit:
+            return f"not saved: already have the {limit} new postings asked for"
         try:
             if posting_id is not None:
                 values.pop("url", None)  # keep the URL the posting was saved with
                 if not postings.update(posting_id, **values):
-                    return f"error: no posting {posting_id}"
+                    return reject(f"no posting {posting_id}")
                 pid = posting_id
             else:
                 pid = postings.save(company, title, source, found_by_job=job_id, **values)
@@ -181,6 +216,8 @@ def make_save_posting(
         if resume is not None and len(resume_names) > 1:
             postings.set_resume(pid, resume, only_if_unset=True)  # never override your pick
         log.saved.append(pid)
+        if limit is not None:
+            (log.already_known if known else log.new).append(pid)
         return f"saved posting {pid}"
 
     return save_posting
@@ -274,6 +311,183 @@ def _budget() -> float:
     return float(os.getenv("CAREER_JOB_BUDGET_USD", "3.00"))
 
 
+def _has_score(posting_id: int) -> bool:
+    p = postings.get(posting_id)
+    return p is not None and p["fit_score"] is not None
+
+
+def _label(p: dict) -> str:
+    return f"{p['title']} at {p['company']}"
+
+
+@dataclass
+class ScoringOutcome:
+    scored: list[int] = field(default_factory=list)
+    failed: list[dict] = field(default_factory=list)
+    replacements: list[int] = field(default_factory=list)
+    stopped_for_budget: bool = False
+    hit_round_limit: bool = False
+    model_error: str | None = None  # set when repeated failed calls ended scoring
+
+
+def score_to_target(
+    candidates: list[dict],
+    take_reserve: Callable[[int], list[dict]],
+    target: int,
+    model: AgentModel,
+    profile: CareerProfile,
+    spend: Usage,
+    job_id: int | None,
+    log: SaveLog,
+    notes: str = "",
+) -> ScoringOutcome:
+    """Score postings until target of them have a score, retrying and replacing failures.
+
+    A posting counts only once its row has a fit score: the model can skip a posting, or
+    save one without scoring it, and neither raises anything. Replacements come from
+    candidates past the first target, then from take_reserve.
+    """
+    outcome = ScoringOutcome()
+    queue = list(candidates)
+    active: list[dict] = []
+    attempts: dict[int, int] = {}
+    reasons: dict[int, str] = {}
+    failed_calls = 0
+    last_error: LLMError | None = None
+    first_batch = True
+
+    def fail(p: dict) -> None:
+        reason = reasons.get(p["id"], "the model returned no score")
+        outcome.failed.append(
+            {"posting_id": p["id"], "company": p["company"], "title": p["title"], "reason": reason}
+        )
+
+    for _ in range(MAX_SCORING_ROUNDS):
+        wanted = target - len(outcome.scored) - len(active)
+        if wanted > 0:
+            fresh = queue[:wanted]
+            queue = queue[wanted:]
+            if len(fresh) < wanted:
+                fresh += take_reserve(wanted - len(fresh))
+            if not first_batch:
+                outcome.replacements += [p["id"] for p in fresh]
+            active += fresh
+        first_batch = False
+        if not active:
+            break
+
+        batch, active = active, []
+        stop = False
+        for start in range(0, len(batch), 8):
+            chunk = batch[start : start + 8]
+            if stop:
+                active += chunk
+                continue
+            errors_before = len(log.errors)
+            error = None
+            try:
+                outcome.stopped_for_budget = score_saved(
+                    chunk, model, profile, spend, job_id, log, notes
+                )
+            except SubscriptionLimit:
+                raise  # not this posting's fault: the worker requeues the job
+            except LLMError as e:
+                error = last_error = e
+                failed_calls += 1
+            else:
+                failed_calls = 0
+            if outcome.stopped_for_budget:  # checked before the call, so nothing was tried
+                active += chunk
+                stop = True
+                continue
+            rejected = "; ".join(log.errors[errors_before:])
+            for p in chunk:
+                if _has_score(p["id"]):
+                    outcome.scored.append(p["id"])
+                    continue
+                attempts[p["id"]] = attempts.get(p["id"], 0) + 1
+                if error or rejected:
+                    reasons[p["id"]] = str(error or rejected)[:200]
+                if attempts[p["id"]] >= ATTEMPTS_PER_POSTING:
+                    fail(p)
+                else:
+                    active.append(p)
+            if failed_calls >= MAX_FAILED_CALLS_IN_A_ROW:
+                outcome.model_error = str(last_error)
+                stop = True
+        if stop:
+            break
+    else:
+        outcome.hit_round_limit = len(outcome.scored) < target
+
+    for p in active:
+        if p["id"] in attempts:
+            fail(p)
+    if last_error is not None and not outcome.scored:
+        raise last_error  # e.g. no key or not signed in: the job should fail and say so
+    return outcome
+
+
+def _search_summary(
+    requested: int,
+    number_given: bool,
+    web_cap: int,
+    target: int,
+    board_saved: int,
+    board_scored: int,
+    outcome: ScoringOutcome,
+    skipped: int,
+    board_errors: list[str],
+    beyond: bool,
+    from_web: int,
+    web_unscored: int,
+    web_error: str | None,
+    budget_stopped: bool,
+) -> str:
+    """Exactly what a search did, from its counts: the chatbot and dashboard show this."""
+    parts = [
+        f"You asked for {requested}." if number_given else f"No number given, so up to {requested}."
+    ]
+    if target:
+        parts.append(f"Job boards: saved {board_saved}, scored {board_scored} of {target}.")
+    else:
+        parts.append(f"Job boards: saved {board_saved}, without AI scoring.")
+    if skipped:
+        parts.append(f"Skipped {skipped} already scored in earlier searches.")
+    for f in outcome.failed:
+        parts.append(f"{f['title']} at {f['company']} couldn't be scored ({f['reason']}).")
+    if outcome.replacements:
+        scored = [p for i in outcome.replacements if i in outcome.scored and (p := postings.get(i))]
+        if scored:
+            names = ", ".join(_label(p) for p in scored)
+            parts.append(f"Scored as a replacement: {names}.")
+    if board_scored < target:
+        if outcome.model_error:
+            parts.append(f"Scoring stopped after repeated errors: {outcome.model_error[:200]}.")
+        elif outcome.stopped_for_budget:
+            parts.append("Scoring stopped because the job budget ran out.")
+        elif outcome.hit_round_limit:
+            parts.append("Scoring stopped at the retry limit.")
+        else:
+            parts.append("No more matching postings to try.")
+    elif board_saved < requested:
+        parts.append("No more matching postings on the job boards.")
+    if beyond:
+        if web_error:
+            parts.append(
+                f"Web search saved {from_web} of up to {web_cap}, then failed: {web_error[:200]}."
+            )
+        elif budget_stopped and not from_web:
+            parts.append("Web search didn't run because the job budget ran out.")
+        else:
+            parts.append(f"Web search saved {from_web} of up to {web_cap}.")
+        if web_unscored:
+            parts.append(f"{web_unscored} of those have no score.")
+    if board_errors:
+        parts.append(f"{len(board_errors)} job board(s) couldn't be read.")
+    return " ".join(parts)
+
+
 def discover_postings(
     job: dict,
     get_model: Callable[[], AgentModel],
@@ -290,22 +504,60 @@ def discover_postings(
     max_results = int(params.get("max_results", 25))
     ai_score = int(params.get("ai_score", 0))
     beyond = bool(params.get("search_beyond_boards", False))
+    number_given = bool(params.get("max_results_given", "max_results" in params))
+    web_cap = max_results if number_given else min(max_results, DEFAULT_WEB_CAP)
     found = asyncio.run(
-        ingest(profile, criteria, http_client, max_results=max_results, job_id=job["id"])
+        ingest(
+            profile,
+            criteria,
+            http_client,
+            max_results=max_results,
+            job_id=job["id"],
+            skip_scored=True,
+        )
     )
 
     log = SaveLog()
-    stopped_early = False
-    # posting_ids come back best match first, so "top N" means the strongest N.
-    to_score = [
-        p for i in found["posting_ids"] if (p := postings.get(i)) and p["fit_score"] is None
-    ]
-    if ai_score >= 0:
-        to_score = to_score[:ai_score]
-    if to_score:
-        stopped_early = score_saved(
-            to_score, get_model(), profile, spend, job["id"], log, params.get("notes") or ""
+    board_ids = list(found["posting_ids"])
+    dropped = dict(found["dropped"])
+    reserve = list(found["reserve"])
+
+    def take_reserve(count: int) -> list[dict]:
+        """Save the next-best postings past the cap, to replace ones that failed."""
+        taken = []
+        while reserve and len(taken) < count:
+            p, verdict = reserve.pop(0)
+            pid = save_candidate(p, verdict, job["id"])
+            board_ids.append(pid)
+            dropped["over max_results"] -= 1
+            if not dropped["over max_results"]:
+                del dropped["over max_results"]
+            taken.append(postings.get(pid))
+        return taken
+
+    # posting_ids come back best match first, so "top N" means the strongest N. Ones already
+    # scored are this job's own, from a run a plan limit interrupted: they count toward N.
+    saved = [p for i in board_ids if (p := postings.get(i))]
+    already_done = [p["id"] for p in saved if p["fit_score"] is not None]
+    to_score = [p for p in saved if p["fit_score"] is None]
+    target = len(saved) if ai_score < 0 else min(ai_score, max_results)
+    outcome = ScoringOutcome()
+    remaining = target - len(already_done)
+    if remaining > 0 and to_score:
+        outcome = score_to_target(
+            to_score,
+            take_reserve,
+            remaining,
+            get_model(),
+            profile,
+            spend,
+            job["id"],
+            log,
+            params.get("notes") or "",
         )
+    stopped_early = outcome.stopped_for_budget
+    used_scoring = bool(already_done or outcome.scored or outcome.failed)
+    web_error = None
 
     if beyond:
         if spend.cost_usd >= _budget():
@@ -315,7 +567,7 @@ def discover_postings(
                 {"internship": "internships", "research": "research positions"}[k]
                 for k in criteria.kinds
             )
-            prompt = (
+            base_prompt = (
                 f"Search the web for {kinds} for this student that the big job boards miss: "
                 "company career pages, undergraduate research programs, REUs, lab openings "
                 f"and summer fellowships in {', '.join(criteria.fields)}"
@@ -332,16 +584,45 @@ def discover_postings(
                 )
                 + f"Notes from the user: {params.get('notes') or 'none'}. Prefer official "
                 "pages. Save each real, currently open opportunity with save_posting (with its "
-                "url); at most 8. Skip anything you can't verify is open."
+                "url). Skip anything you can't verify is open."
             )
-            result = get_model().run(
-                system_prompt(profile),
-                prompt,
-                [make_save_posting(log, job["id"], "web", tuple(profile.resumes))],
-                web_search=8,
-                web_fetch=6,
-            )
-            spend.add(result.usage)
+            tool = make_save_posting(log, job["id"], "web", tuple(profile.resumes), limit=web_cap)
+            # One follow-up if it comes back short; not a loop, since each run is a full
+            # web search and it may simply be all there is.
+            for attempt in range(2):
+                have = [p for i in dict.fromkeys(log.new) if (p := postings.get(i))]
+                still_needed = web_cap - len(have)
+                if attempt and (not still_needed or spend.cost_usd >= _budget()):
+                    stopped_early = stopped_early or bool(still_needed)
+                    break
+                already = (
+                    f" Already saved, don't repeat these: {'; '.join(_label(p) for p in have)}."
+                    if have
+                    else ""
+                )
+                try:
+                    result = get_model().run(
+                        system_prompt(profile),
+                        f"{base_prompt} Save at most {still_needed}.{already}",
+                        [tool],
+                        web_search=8,
+                        web_fetch=6,
+                    )
+                except SubscriptionLimit:
+                    raise
+                except LLMError as e:
+                    web_error = str(e)
+                    break
+                spend.add(result.usage)
+
+    from_web = list(dict.fromkeys(log.new))
+    if web_error and not (outcome.scored or already_done or from_web):
+        raise LLMError(web_error)  # nothing worked: fail the job and say why
+    web_unscored = sum(not _has_score(i) for i in from_web)
+    scored = sorted({i for i in [*already_done, *outcome.scored, *from_web] if _has_score(i)})
+    board_scored = len(already_done) + len(outcome.scored)
+    unscored = sum(not _has_score(i) for i in board_ids)
+    skipped = dropped.get("already scored", 0)
 
     low = [
         pid
@@ -353,17 +634,39 @@ def discover_postings(
     logger.info(
         "discover job {}: saved {}, scored {}, used AI: {}",
         job["id"],
-        found["saved"],
-        len(set(log.saved)),
-        bool(to_score or beyond),
+        len(board_ids),
+        len(scored),
+        bool(used_scoring or beyond),
     )
     return {
-        "from_job_boards": found["saved"],
-        "scored": sorted(set(log.saved)),
-        "unscored": len(found["posting_ids"]) - len(to_score),
-        "used_ai": bool(to_score or beyond),
+        "summary": _search_summary(
+            max_results,
+            number_given,
+            web_cap,
+            target,
+            len(board_ids),
+            board_scored,
+            outcome,
+            skipped,
+            found["errors"],
+            beyond,
+            len(from_web),
+            web_unscored,
+            web_error,
+            stopped_early,
+        ),
+        "requested": max_results,
+        "from_job_boards": len(board_ids),
+        "from_web": len(from_web),
+        "web_already_known": len(set(log.already_known) - set(from_web)),
+        "skipped_already_scored": skipped,
+        "scored": scored,
+        "unscored": unscored,
+        "failed": outcome.failed,
+        "replacements": [i for i in outcome.replacements if i in outcome.scored],
+        "used_ai": bool(used_scoring or beyond),
         "below_min_prestige": sorted(low),
-        "dropped": found["dropped"],
+        "dropped": dropped,
         "errors": found["errors"] + log.errors,
         "stopped_early_for_budget": stopped_early,
     }

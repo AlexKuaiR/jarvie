@@ -424,6 +424,8 @@ def submit(brief_id: int, channel: str = "voice") -> int:
         raise BriefError(f"still need: {', '.join(missing)}")
     params = {q.key: brief["answers"].get(q.key, q.default) for q in QUESTIONS[brief["kind"]]}
     params["brief_id"] = brief_id
+    if "max_results" in params:  # a number you said, or just the default?
+        params["max_results_given"] = "max_results" in brief["answers"]
     job_id = jobs.enqueue(brief["kind"], params)
     with connect() as conn:
         conn.execute(

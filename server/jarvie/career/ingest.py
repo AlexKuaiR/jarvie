@@ -31,14 +31,65 @@ def criteria_from(profile: CareerProfile, brief: dict | None = None) -> Criteria
     )
 
 
+def save_candidate(p, verdict, job_id: int | None = None) -> int:
+    """Save one job-board posting that passed the filters. If the job is already saved from
+    another board, reuse that row, filling in the description if it had none."""
+    same = postings.find_same_role(p.company, p.title, p.location or None, p.url)
+    if same:
+        fill = {"raw_text": p.text[:20000]} if p.text and not same["raw_text"] else {}
+        postings.update(same["id"], **fill, **({"found_by_job": job_id} if job_id else {}))
+        return same["id"]
+    # Only pass a deadline when the text states one, so a re-fetch never erases one.
+    deadline = find_deadline(p.text)
+    return postings.save(
+        company=p.company,
+        title=p.title,
+        source=p.source,
+        url=p.url,
+        ats=p.ats,
+        kind=verdict.kind,
+        location=p.location or None,
+        fields=verdict.fields,
+        paid=verdict.paid,
+        raw_text=p.text[:20000] or None,
+        found_by_job=job_id,
+        **({"deadline": deadline} if deadline else {}),
+    )
+
+
+def _one_per_job(kept: list) -> tuple[list, int]:
+    """Drop the same job listed on two boards, keeping the better rank but the company's own
+    board's listing: Simplify links often go to sites the apply assistant can't fill."""
+    unique: list = []
+    dropped = 0
+    for p, verdict in kept:
+        key = postings.role_key(p.company, p.title)
+        for i, (other, _) in enumerate(unique):
+            if postings.role_key(other.company, other.title) == key and postings.same_place(
+                other.location, p.location
+            ):
+                dropped += 1
+                if other.source == "simplify" and p.source != "simplify":
+                    unique[i] = (p, verdict)
+                break
+        else:
+            unique.append((p, verdict))
+    return unique, dropped
+
+
 async def ingest(
     profile: CareerProfile,
     criteria: Criteria,
     client: httpx.AsyncClient | None = None,
     max_results: int | None = None,
     job_id: int | None = None,
+    skip_scored: bool = False,
 ) -> dict:
-    """Fetch, filter and save. Returns the saved posting ids and why the rest were dropped."""
+    """Fetch, filter and save. Returns the saved posting ids and why the rest were dropped.
+
+    skip_scored leaves out postings scored by an earlier job, so they don't use up the cap.
+    "reserve" holds the ranked candidates past the cap, unsaved, to replace ones that fail.
+    """
     raw, errors = await fetch_all(profile.watchlist, client)
     dropped: Counter[str] = Counter()
     kept = []
@@ -50,29 +101,27 @@ async def ingest(
             dropped[verdict.reason] += 1
     # Strongest first, so a cap keeps the best matches rather than whatever came first.
     kept.sort(key=lambda pv: relevance(pv[0], pv[1], criteria), reverse=True)
+    kept, duplicates = _one_per_job(kept)
+    if duplicates:
+        dropped["duplicate listing"] += duplicates
+    if skip_scored:
+        urls = postings.scored_urls([p.url for p, _ in kept], except_job=job_id)
+        roles = postings.scored_roles(except_job=job_id)
+
+        def already_scored(p) -> bool:
+            places = roles.get(postings.role_key(p.company, p.title), [])
+            return p.url in urls or any(postings.same_place(p.location, l) for l in places)
+
+        fresh = [(p, v) for p, v in kept if not already_scored(p)]
+        if len(fresh) < len(kept):
+            dropped["already scored"] += len(kept) - len(fresh)
+        kept = fresh
+    reserve = []
     if max_results is not None and len(kept) > max_results:
         dropped["over max_results"] += len(kept) - max_results
+        reserve = kept[max_results:]
         kept = kept[:max_results]
-    saved: list[int] = []
-    for p, verdict in kept:
-        # Only pass a deadline when the text states one, so a re-fetch never erases one.
-        deadline = find_deadline(p.text)
-        saved.append(
-            postings.save(
-                company=p.company,
-                title=p.title,
-                source=p.source,
-                url=p.url,
-                ats=p.ats,
-                kind=verdict.kind,
-                location=p.location or None,
-                fields=verdict.fields,
-                paid=verdict.paid,
-                raw_text=p.text[:20000] or None,
-                found_by_job=job_id,
-                **({"deadline": deadline} if deadline else {}),
-            )
-        )
+    saved = [save_candidate(p, verdict, job_id) for p, verdict in kept]
     postings.fill_deadlines()  # also catches older postings saved before this existed
     summary = {
         "fetched": len(raw),
@@ -82,7 +131,7 @@ async def ingest(
         "errors": errors,
     }
     logger.info("career ingest: {}", {k: v for k, v in summary.items() if k != "posting_ids"})
-    return summary
+    return {**summary, "reserve": reserve}
 
 
 def main() -> None:
