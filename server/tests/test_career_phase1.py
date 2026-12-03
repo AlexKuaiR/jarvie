@@ -166,7 +166,9 @@ def test_all_tool_schemas_build_with_unique_names():
     every = [*tools.ALL_TOOLS, *JOB_TOOLS, *career_tools.CAREER_TOOLS, *OUTREACH_TOOLS]
     names = [s.name for s in LLMContext(tools=every).tools.standard_tools]
     assert len(names) == len(set(names))
-    assert {"start_brief", "answer_brief", "list_postings", "add_posting", "draft_emails"} <= set(names)
+    assert {"start_brief", "answer_brief", "list_postings", "add_posting", "draft_emails"} <= set(
+        names
+    )
 
 
 def test_brief_by_voice_prefills_from_profile(profile_path):
@@ -179,9 +181,7 @@ def test_brief_by_voice_prefills_from_profile(profile_path):
             answer_brief_tool,
             brief_id=bid,
             answers={"term": "Summer 2027", "search_beyond_boards": "no", "ai_score": "none"},
-        )["remaining"][0][
-            "required"
-        ]
+        )["remaining"][0]["required"]
         is False
     )
     assert call(open_briefs)["briefs"][0]["brief_id"] == bid
@@ -264,7 +264,9 @@ def test_named_posting_is_found_among_many_unscored(profile_path):
     # The bug: with many unscored postings, the top 5 didn't include the one named.
     for i in range(20):
         postings.save(company=f"Co{i}", title="SWE Intern", source="web", url=f"https://x/{i}")
-    a = postings.save(company="CACI", title="Software Engineer Intern", source="web", url="https://c/1")
+    a = postings.save(
+        company="CACI", title="Software Engineer Intern", source="web", url="https://c/1"
+    )
     b = postings.save(company="CACI", title="Software Dev Intern", source="web", url="https://c/2")
     found = call(career_tools.list_postings, query="caci")["postings"]
     assert {p["posting_id"] for p in found} == {a, b}

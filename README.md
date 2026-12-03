@@ -110,6 +110,8 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11+.
 Local data (the deadlines database and Google credentials) lives in `~/jarvie-data/`, outside the
 repo.
 
+For contributor checks, Docker, and Serena, see [Local development setup](docs/development.md).
+
 ## Usage bars
 
 The voice client (`http://localhost:7860/client`) has a **Usage** button in the bottom-left corner.

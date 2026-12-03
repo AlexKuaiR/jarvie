@@ -1,11 +1,13 @@
 {
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
     "allow": [
       "Bash(server/.venv/bin/python -m pytest *)",
-      "Bash(server/.venv/bin/ruff *)",
       "Bash(git status)",
       "Bash(git diff *)",
-      "Bash(git log *)"
+      "Bash(git log *)",
+      "Bash(server/.venv/bin/ruff check *)",
+      "Bash(server/.venv/bin/ruff format --check *)"
     ],
     "deny": [
       "Read(./.env)",
@@ -17,20 +19,54 @@
       "Bash(sudo *)",
       "Bash(rm -rf *)",
       "Bash(ssh *)",
-      "Bash(scp *)"
+      "Bash(scp *)",
+      "Read(**/.env)",
+      "Edit(**/.env)",
+      "Read(**/.env.*)",
+      "Edit(**/.env.*)",
+      "Read(**/.envrc)",
+      "Edit(**/.envrc)",
+      "Read(**/credentials.json)",
+      "Edit(**/credentials.json)",
+      "Read(**/token.json)",
+      "Edit(**/token.json)",
+      "Edit(~/jarvie-data/**)",
+      "Edit(~/jarvis-data/**)",
+      "Read(~/.aws/**)",
+      "Edit(~/.aws/**)",
+      "Bash(rm -fr *)",
+      "Bash(rm -r *)",
+      "Bash(rm -R *)"
+    ],
+    "ask": [
+      "Bash(git push)",
+      "Bash(git push *)"
     ]
   },
-  "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "server/.venv/bin/ruff format server --quiet || true"
-          }
-        ]
-      }
-    ]
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": false,
+    "filesystem": {
+      "denyRead": [
+        "~/.aws",
+        "~/jarvie-data",
+        "~/jarvis-data",
+        "**/.env",
+        "**/.env.*",
+        "**/.envrc",
+        "**/credentials.json",
+        "**/token.json"
+      ],
+      "denyWrite": [
+        "~/.aws",
+        "~/jarvie-data",
+        "~/jarvis-data",
+        "**/.env",
+        "**/.env.*",
+        "**/.envrc",
+        "**/credentials.json",
+        "**/token.json"
+      ]
+    }
   }
 }

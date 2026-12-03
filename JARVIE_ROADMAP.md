@@ -6,7 +6,7 @@ Evolve Jarvie from a real-time voice assistant into a proactive personal agent t
 
 ## Starting point
 
-Jarvie already has a voice pipeline, wake-word recognition, read-only calendar access, deadline management, startup briefings, paper search and storage, career and outreach agents, background workers, persistent storage, and a web dashboard. Sleep tracking, local wake-word improvements, literature graph expansion, and dynamic tool retrieval are existing development directions.
+Jarvie already has a voice pipeline, wake-word recognition, read-only calendar access, deadline management, startup briefings, paper search and storage, career and outreach agents, background workers, persistent storage, and a web dashboard. Local wake-word improvements, literature graph expansion, and dynamic tool retrieval are existing development directions.
 
 This baseline is based on the repository audit, not runtime verification. Before starting, inspect the current code and development notes, identify completed or overlapping functionality, and extend existing systems rather than rebuilding them.
 
@@ -41,14 +41,13 @@ This baseline is based on the repository audit, not runtime verification. Before
 
 | Priority | Feature | Expected functionality |
 |---|---|---|
-| High | Sleep tracking | Estimate bedtime, wake time, duration, and consistency using available behavioral signals, check-ins, or authorized health data. Show confidence and allow corrections. |
-| High | Adaptive scheduler | Replan the day when tasks run late, commitments change, or priorities shift; preserve deadlines, rest, and user-defined constraints. |
-| High | Personal cognitive state | Estimate readiness for different types of work using sleep, workload, self-reported energy, and observed task outcomes. Improve recommendations with feedback. |
+| High | Adaptive scheduler | Replan the day when tasks run late, commitments change, or priorities shift. Preserve deadlines and user-defined constraints. |
+| High | Personal cognitive state | Estimate readiness for different types of work using workload, self-reported energy, and observed task outcomes. Improve recommendations with feedback. |
 | High | Interruption intelligence | Decide whether to notify immediately, defer, bundle, or suppress information based on urgency and current activity. |
 | Medium | Productivity and task-duration learning | Learn realistic task durations, productive periods, and recurring patterns to improve planning. |
 | Medium | Personal timeline | Search past activities, decisions, commitments, and project history with dates and source references. |
 
-**Milestone:** Jarvie suggests a realistic daily plan, adapts when the day changes, and proactively assists without unnecessarily interrupting the user. Begin with simple, transparent estimates; add personalized modeling only when sufficient data exists. Inactivity is not a reliable measure of physiological sleep stages.
+**Milestone:** Jarvie suggests a realistic daily plan, adapts when the day changes, and proactively assists without unnecessarily interrupting the user. Begin with simple, transparent estimates; add personalized modeling only when sufficient data exists.
 
 ### P3 — Specialized agents and extended capabilities
 
@@ -68,7 +67,7 @@ This baseline is based on the repository audit, not runtime verification. Before
 - Self-improvement: identify failures, propose changes, and produce regression tests for review.
 - Decision journal and multi-agent critique of important plans.
 - Personal simulation: compare alternative schedules and potential tradeoffs.
-- Optional physiological sleep staging and local acoustic recognition, subject to suitable data, validation, and privacy constraints.
+- Optional local acoustic recognition, subject to suitable data, validation, and privacy constraints.
 
 ## First development batch
 
@@ -80,7 +79,7 @@ Complete in this order before expanding into new standalone agents:
 4. **Reliable reminders and automation:** make scheduled work and notifications function independently of active voice sessions.
 5. **Unified daily briefing:** combine calendar, tasks, reminders, and background-agent results into one useful morning and evening experience.
 
-After this batch, prioritize desktop/workspace control and the projector display, then sleep-aware adaptive scheduling. Do not delay the core assistant while developing experimental models.
+After this batch, prioritize desktop/workspace control and the projector display, then adaptive scheduling. Do not delay the core assistant while developing experimental models.
 
 ## Product and architecture principles
 

@@ -1,0 +1,23 @@
+{
+  "files.insertFinalNewline": true,
+  "files.trimTrailingWhitespace": true,
+  "editor.formatOnSave": false,
+  "[python]": {
+    "editor.rulers": [
+      100
+    ],
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.formatOnSave": true,
+    "editor.codeActionsOnSave": {
+      "source.fixAll.ruff": "explicit",
+      "source.organizeImports.ruff": "explicit"
+    }
+  },
+  "git.decorations.enabled": true,
+  "explorer.decorations.colors": true,
+  "explorer.decorations.badges": true,
+  "problems.decorations.enabled": true,
+  "scm.diffDecorations": "all",
+  "editor.renderValidationDecorations": "on",
+  "python.defaultInterpreterPath": "${workspaceFolder}/server/.venv"
+}

@@ -1,0 +1,12 @@
+*
+!bot.py
+!pyproject.toml
+!uv.lock
+!jarvie/
+!jarvie/**
+**/.env*
+**/credentials.json
+**/token.json
+**/__pycache__
+**/*.pyc
+**/*.ipynb

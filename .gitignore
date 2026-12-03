@@ -225,3 +225,16 @@ server/token.json
 
 # Claude
 .claude/output-styles
+
+# Local agent configuration and caches
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/serena.mcp.bak.*.json
+.codex/
+.serena/
+
+# Environment variants and local credentials
+.env.*
+!.env.example
+credentials.json
+token.json

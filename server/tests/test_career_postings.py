@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 import pytest
 
 from jarvie.career import postings
@@ -63,8 +65,9 @@ def test_save_rejects_bad_values(bad):
 
 def test_search_filters_and_sorts():
     ml = add_posting(fit_score=0.5)
+    deadline = (date.today() + timedelta(days=7)).isoformat()
     bio = add_posting(
-        url="https://x/2", fields=["biology"], kind="research", fit_score=0.9, deadline="2026-12-01"
+        url="https://x/2", fields=["biology"], kind="research", fit_score=0.9, deadline=deadline
     )
     swe = add_posting(url="https://x/3", fields=["software engineering"], fit_score=None)
 
