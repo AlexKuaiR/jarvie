@@ -72,9 +72,12 @@ async def start_brief(
             briefs.answer(brief_id, answers)
         except briefs.BriefError as e:
             result["error"] = f"{e}; the brief is open, fix that answer with answer_brief"
-    result.update(_maybe_start(brief_id, start and "error" not in result))
-    if not result.get("started"):
-        result["questions"] = briefs.remaining(brief_id)
+    try:
+        result.update(_maybe_start(brief_id, start and "error" not in result))
+    except briefs.BriefError as e:
+        result["error"] = str(e)
+    if "remaining" in result:
+        result["questions"] = result.pop("remaining")
     await params.result_callback(result)
 
 
@@ -99,8 +102,8 @@ async def answer_brief(
 
     Pass start=true when the user has asked for the search to run: they said "start",
     "go", "yes", or their request already asked for results ("find them and draft
-    emails"). It starts in this same call once nothing required is left. Only say a
-    search is running when a result has "started": true; otherwise it hasn't started.
+    emails"). It queues in this same call once nothing required is left. Use the
+    returned status to distinguish queued work from running work.
 
     Args:
         brief_id: From start_brief or open_briefs.
@@ -108,52 +111,63 @@ async def answer_brief(
         channel: "text" if the user typed (long pasted requests usually are), else "voice".
         start: True to start the search as soon as the required answers are in.
     """
+    channel = channel if channel in briefs.CHANNELS else "voice"
     try:
-        briefs.answer(brief_id, answers, channel if channel in briefs.CHANNELS else "voice")
+        briefs.answer(brief_id, answers, channel)
+        result = _maybe_start(brief_id, start, channel)
     except briefs.BriefError as e:
         await params.result_callback({"error": str(e)})
         return
-    result = _maybe_start(brief_id, start)
-    if not result.get("started"):
-        result["remaining"] = briefs.remaining(brief_id)
     await params.result_callback(result)
 
 
-def _maybe_start(brief_id: int, start: bool) -> dict:
-    """The brief's answers, and whether it started: it starts only if asked and ready."""
+def _maybe_start(brief_id: int, start: bool, channel: str = "voice") -> dict:
     brief = briefs.get(brief_id)
-    missing = [q["key"] for q in briefs.remaining(brief_id) if q["required"]]
+    if brief is None:
+        raise briefs.BriefError(f"no brief {brief_id}")
+    if brief["status"] == "submitted":
+        return {"answers": brief["answers"], **_submission_result(brief["job_id"])}
+    if brief["status"] != "open":
+        raise briefs.BriefError(f"brief {brief_id} is already {brief['status']}")
+    remaining = briefs.unanswered(brief)
+    missing = [q["key"] for q in remaining if q["required"]]
     if start and not missing:
-        job_id = briefs.submit(brief_id)
-        return {
-            "answers": brief["answers"],
-            "started": True,
-            "job_id": job_id,
-            **jobs.worker_note(),
-        }
+        return {"answers": brief["answers"], **_submission_result(briefs.submit(brief_id, channel))}
     note = (
         f"Not started: still need {', '.join(missing)}."
         if missing
         else "Not started yet. Ask whether to start, then call submit_brief (or answer_brief "
-        "with start=true). Don't say it's running until a result says started."
+        "with start=true)."
     )
-    return {"answers": brief["answers"], "started": False, "tell_user": note}
+    return {
+        "answers": brief["answers"],
+        "started": False,
+        "remaining": remaining,
+        "tell_user": note,
+    }
+
+
+def _submission_result(job_id: int) -> dict:
+    job = jobs.get(job_id)
+    if job is None:
+        return {"started": False, "error": f"no job {job_id}"}
+    status = job["status"]
+    note = jobs.worker_note() if status == "queued" else {}
+    return {"started": True, "job_id": job_id, "status": status, **note}
 
 
 async def submit_brief(params: FunctionCallParams, brief_id: int):
     """Start the search described by a brief. It runs in the background.
 
     Call this once the user wants it to run: they agreed, or their request already
-    asked for the results. Tell them it's queued (with the job id) and that they can
-    ask for its status; don't wait for it. Never say a search is running unless a
-    result says "started": true.
+    asked for the results. Report the returned job status and id, then move on.
     """
     try:
         job_id = briefs.submit(brief_id)
     except briefs.BriefError as e:
         await params.result_callback({"error": str(e)})
         return
-    await params.result_callback({"started": True, "job_id": job_id, **jobs.worker_note()})
+    await params.result_callback(_submission_result(job_id))
 
 
 async def open_briefs(params: FunctionCallParams):

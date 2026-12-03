@@ -1,6 +1,6 @@
 import pytest
 
-from jarvie import note
+from jarvie import db, note
 
 pytestmark = pytest.mark.usefixtures("temp_db")
 
@@ -16,6 +16,20 @@ def test_add_then_open_notes():
     assert items[0]["text"] == "fix wake word latency"
     assert items[0]["category"] == "bug"
     assert items[0]["done_at"] is None
+
+
+def test_notes_leave_the_general_facts_table_to_the_memory_feature():
+    note.add("project idea")
+    with db.connect() as conn:
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'facts'").fetchone() is None
+        conn.execute("CREATE TABLE facts (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+        conn.execute("INSERT INTO facts (key, value) VALUES ('existing', 'keep me')")
+
+    assert len(note.open_notes()) == 1
+    with db.connect() as conn:
+        assert conn.execute("SELECT value FROM facts WHERE key = 'existing'").fetchone()[0] == (
+            "keep me"
+        )
 
 
 def test_add_defaults_category_to_feature():

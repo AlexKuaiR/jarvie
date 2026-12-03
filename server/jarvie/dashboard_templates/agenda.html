@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Daily briefing</h1>
+<p><a href="/agenda"{% if day.days == 1 %} aria-current="page"{% endif %}>Today</a> · <a href="/agenda?days=7"{% if day.days == 7 %} aria-current="page"{% endif %}>Next 7 days</a></p>
+{% if day.calendar_available is sameas false %}
+<p class="muted">Google Calendar is unavailable. Local deadlines and jobs are shown below.</p>
+{% endif %}
+
+{% if day.overdue %}
+<h2>Overdue deadlines</h2>
+<ul>
+  {% for item in day.overdue %}
+  <li>{{ item.name }}{% if item.course %} · {{ item.course }}{% endif %} · <time datetime="{{ item.date }}">{{ item.date }}</time></li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+<h2>Agenda</h2>
+{% set sources = {"calendar": "Calendar", "deadline": "Deadline", "application": "Application"} %}
+{% for date, items in day["items"] | groupby("day") %}
+<h3><time datetime="{{ date }}">{{ date }}</time></h3>
+<ul>
+  {% for item in items %}
+  <li>
+    <span class="muted">
+      {% if item.source == "calendar" and item.all_day %}All day ·
+      {% elif not item.all_day and item.start[:10] != item.day %}Ongoing ·
+      {% elif not item.all_day %}<time datetime="{{ item.start }}">{{ item.start[11:16] }}</time> ·{% endif %}
+      {{ sources[item.source] }}
+    </span>
+    {% if item.href %}<a href="{{ item.href }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}
+    {% if item.location %}<span class="muted"> · {{ item.location }}</span>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="muted">No upcoming items.</p>
+{% endfor %}
+
+<h2>Background jobs</h2>
+<ul>
+  {% for job in day.jobs %}
+  <li><a href="{{ job.href }}">{{ job.kind | replace("_", " ") | capitalize }} #{{ job.id }}</a> · {{ job.status }}{% if job.summary %} · {{ job.summary }}{% endif %}</li>
+  {% else %}<li class="muted">No recent jobs.</li>{% endfor %}
+</ul>
+{% endblock %}

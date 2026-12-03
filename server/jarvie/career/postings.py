@@ -1,5 +1,6 @@
 import re
 from datetime import date, datetime
+from sqlite3 import Connection
 
 from ..config import TZ
 from ..storage import dumps, loads
@@ -329,30 +330,33 @@ def set_status(posting_id: int, status: str, note: str | None = None) -> int:
     """Record where an application stands, creating it on first use. Returns its id."""
     if status not in STATUSES:
         raise ValueError(f"status must be one of {STATUSES}")
-    now = _now()
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM postings WHERE id = ?", (posting_id,)).fetchone() is None:
             raise ValueError(f"no posting {posting_id}")
-        app = conn.execute(
-            "SELECT id FROM applications WHERE posting_id = ?", (posting_id,)
-        ).fetchone()
-        if app is None:
-            app_id = conn.execute(
-                """INSERT INTO applications (posting_id, status, notes, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (posting_id, status, note, now, now),
-            ).lastrowid
-        else:
-            app_id = app["id"]
-            conn.execute(
-                "UPDATE applications SET status = ?, updated_at = ? WHERE id = ?",
-                (status, now, app_id),
-            )
+        return _write_status(conn, posting_id, status, note)
+
+
+def _write_status(conn: Connection, posting_id: int, status: str, note: str | None) -> int:
+    now = _now()
+    app = conn.execute("SELECT id FROM applications WHERE posting_id = ?", (posting_id,)).fetchone()
+    if app is None:
+        app_id = conn.execute(
+            """INSERT INTO applications (posting_id, status, notes, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?) RETURNING id""",
+            (posting_id, status, note, now, now),
+        ).fetchone()[0]
+    else:
+        app_id = app["id"]
         conn.execute(
-            "INSERT INTO status_events (application_id, status, note, at) VALUES (?, ?, ?, ?)",
-            (app_id, status, note, now),
+            "UPDATE applications SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now, app_id),
         )
-        return app_id
+    conn.execute(
+        "INSERT INTO status_events (application_id, status, note, at) VALUES (?, ?, ?, ?)",
+        (app_id, status, note, now),
+    )
+    return app_id
 
 
 def set_coffee_chat(posting_id: int, had_chat: bool = True) -> bool:
@@ -402,6 +406,19 @@ def days_left(posting: dict, today: date | None = None) -> int | None:
     return (due - (today or date.today())).days
 
 
+def reminder_deadlines(start: date, end: date) -> list[dict]:
+    """Dated postings the user is interested in, without changing application status."""
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT postings.id, title, company, deadline FROM postings
+               JOIN applications ON applications.posting_id = postings.id
+               WHERE applications.status = 'interested' AND deadline BETWEEN ? AND ?
+               ORDER BY deadline, postings.id""",
+            (start.isoformat(), end.isoformat()),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def expire_past_due(today: date | None = None) -> list[int]:
     """Mark postings expired when the deadline passed and you never got past interested.
 
@@ -411,6 +428,8 @@ def expire_past_due(today: date | None = None) -> list[int]:
     """
     today_text = (today or date.today()).isoformat()
     with connect() as conn:
+        # Hold the write lock from eligibility check through recording the status and history.
+        conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             """SELECT postings.id, postings.deadline
                FROM postings LEFT JOIN applications ON applications.posting_id = postings.id
@@ -418,8 +437,10 @@ def expire_past_due(today: date | None = None) -> list[int]:
                  AND (applications.status IS NULL OR applications.status = 'interested')""",
             (today_text,),
         ).fetchall()
-    for r in rows:
-        set_status(r["id"], "expired", f"deadline {r['deadline']} passed; never applied")
+        for r in rows:
+            _write_status(
+                conn, r["id"], "expired", f"deadline {r['deadline']} passed; never applied"
+            )
     return [r["id"] for r in rows]
 
 

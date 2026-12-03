@@ -36,12 +36,16 @@ class Mailer(Protocol):
     dry_run: bool
 
     def send(self, to: str, subject: str, body: str) -> tuple[str, str]:
-        """Send one email; return (message_id, thread_id)."""
+        """Send one email and return its IDs. Raise SendNotAttempted only before dispatch."""
         ...
 
     def thread_state(self, thread_id: str) -> str | None:
         """'replied', 'bounced', or None if nothing new."""
         ...
+
+
+class SendNotAttempted(Exception):
+    """Failure before any operation that could deliver the message."""
 
 
 class DryRunMailer:
@@ -106,10 +110,14 @@ class GmailMailer:
         return self._me
 
     def send(self, to, subject, body):
-        msg = MIMEText(body)
-        msg["To"], msg["Subject"] = to, subject
-        raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
-        sent = self.service().users().messages().send(userId="me", body={"raw": raw}).execute()
+        try:
+            msg = MIMEText(body)
+            msg["To"], msg["Subject"] = to, subject
+            raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+            request = self.service().users().messages().send(userId="me", body={"raw": raw})
+        except Exception as exc:
+            raise SendNotAttempted("could not prepare the Gmail send") from exc
+        sent = request.execute()
         return sent["id"], sent["threadId"]
 
     def thread_state(self, thread_id):
@@ -168,7 +176,8 @@ def schedule_approved(now: datetime | None = None, rng: random.Random | None = N
     taken = [
         datetime.fromisoformat(m["scheduled_at"])
         for m in messages.queue()
-        if m["status"] in ("scheduled", "sent") and m["scheduled_at"]
+        if m["status"] in ("scheduled", "sending", "delivery_review", "sent", "replied", "bounced")
+        and m["scheduled_at"]
     ]
     per_day: dict = {}
     for t in taken:
@@ -195,24 +204,26 @@ def send_due(mailer: Mailer, now: datetime | None = None) -> list[int]:
     for m in messages.queue("scheduled"):
         if datetime.fromisoformat(m["scheduled_at"]) > now:
             continue
-        if contacts.get(m["contact_id"])["do_not_contact"]:
-            messages.set_status(m["id"], "stopped")
+        delivery = messages.claim_delivery(m["id"], m["scheduled_at"])
+        if delivery is None:
+            continue
+        if contacts.get(delivery["contact_id"])["do_not_contact"]:
+            messages.finish_delivery(m["id"], "stopped")
             continue
         try:
-            message_id, thread_id = mailer.send(m["email"], m["subject"], m["body"])
-        except Exception as e:  # Gmail errors vary; keep it scheduled and retry next tick
-            logger.error("sending outreach {} failed: {}", m["id"], e)
+            message_id, thread_id = mailer.send(
+                delivery["email"], delivery["subject"], delivery["body"]
+            )
+        except SendNotAttempted as exc:
+            messages.finish_delivery(m["id"], "scheduled")
+            logger.warning("outreach {} send not attempted: {}", m["id"], exc)
             continue
-        messages.set_status(
-            m["id"],
-            "sent",
-            sent_at=datetime.now(TZ).isoformat(),
-            gmail_message_id=message_id,
-            gmail_thread_id=thread_id,
-        )
-        logger.info(
-            "outreach {} sent{} to {}", m["id"], " (dry run)" if mailer.dry_run else "", m["email"]
-        )
+        except Exception:
+            messages.finish_delivery(m["id"], "delivery_review")
+            logger.warning("outreach {} delivery outcome is unknown", m["id"])
+            continue
+        messages.finish_delivery(m["id"], "sent", message_id=message_id, thread_id=thread_id)
+        logger.info("outreach {} sent{}", m["id"], " (dry run)" if mailer.dry_run else "")
         sent.append(m["id"])
     return sent
 

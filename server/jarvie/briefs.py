@@ -11,8 +11,9 @@ half-specified request.
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from sqlite3 import Connection
 
-from . import jobs
+from . import autostart, jobs
 from .config import TZ
 from .storage import connect_with, dumps, loads
 
@@ -354,22 +355,33 @@ def start(kind: str, prefill: dict | None = None, channel: str = "voice") -> int
 
 def get(brief_id: int) -> dict | None:
     with connect() as conn:
-        r = conn.execute("SELECT * FROM briefs WHERE id = ?", (brief_id,)).fetchone()
+        return _get(conn, brief_id)
+
+
+def _get(conn: Connection, brief_id: int) -> dict | None:
+    r = conn.execute("SELECT * FROM briefs WHERE id = ?", (brief_id,)).fetchone()
     return _decode(r) if r else None
 
 
-def _open(brief_id: int) -> dict:
-    brief = get(brief_id)
+def _open(conn: Connection, brief_id: int, *, allow_submitted: bool = False) -> dict:
+    brief = _get(conn, brief_id)
     if brief is None:
         raise BriefError(f"no brief {brief_id}")
-    if brief["status"] != "open":
+    if brief["status"] != "open" and not (
+        allow_submitted and brief["status"] == "submitted" and brief["job_id"] is not None
+    ):
         raise BriefError(f"brief {brief_id} is already {brief['status']}")
     return brief
 
 
 def remaining(brief_id: int) -> list[dict]:
     """Unanswered questions, required ones first, ready to be asked aloud or shown."""
-    brief = _open(brief_id)
+    with connect() as conn:
+        return unanswered(_open(conn, brief_id))
+
+
+def unanswered(brief: dict) -> list[dict]:
+    """Unanswered questions for an already-read brief."""
     unanswered = [q for q in QUESTIONS[brief["kind"]] if q.key not in brief["answers"]]
     unanswered.sort(key=lambda q: not q.required)
     return [
@@ -389,56 +401,72 @@ def answer(brief_id: int, answers: dict, channel: str = "voice") -> dict:
     one leaves the brief unchanged. Returns the updated brief."""
     if channel not in CHANNELS:
         raise ValueError(f"channel must be one of {CHANNELS}")
-    brief = _open(brief_id)
-    questions = _questions(brief["kind"])
-    unknown = set(answers) - set(questions)
-    if unknown:
-        raise BriefError(f"no such questions: {sorted(unknown)}")
-    coerced = {k: _coerce(questions[k], v) for k, v in answers.items()}
-    merged = {**brief["answers"], **coerced}
-    # Descriptions given as companies ("promising start ups") go to notes, not lost.
-    phrases = [
-        phrase
-        for k, v in answers.items()
-        if questions[k].type == "names"
-        for phrase in company_names(v)[1]
-    ]
-    if phrases and "notes" in questions:
-        merged["notes"] = "; ".join(filter(None, [merged.get("notes", ""), *phrases]))
     with connect() as conn:
-        conn.execute(
-            "UPDATE briefs SET answers = ?, last_channel = ?, updated_at = ? WHERE id = ?",
+        conn.execute("BEGIN IMMEDIATE")
+        brief = _open(conn, brief_id)
+        questions = _questions(brief["kind"])
+        unknown = set(answers) - set(questions)
+        if unknown:
+            raise BriefError(f"no such questions: {sorted(unknown)}")
+        coerced = {k: _coerce(questions[k], v) for k, v in answers.items()}
+        merged = {**brief["answers"], **coerced}
+        # Descriptions given as companies ("promising start ups") go to notes.
+        phrases = [
+            phrase
+            for k, v in answers.items()
+            if questions[k].type == "names"
+            for phrase in company_names(v)[1]
+        ]
+        if phrases and "notes" in questions:
+            merged["notes"] = "; ".join(filter(None, [merged.get("notes", ""), *phrases]))
+        row = conn.execute(
+            """UPDATE briefs SET answers = ?, last_channel = ?, updated_at = ? WHERE id = ?
+               RETURNING *""",
             (dumps(merged), channel, _now(), brief_id),
-        )
-    return get(brief_id)
+        ).fetchone()
+    return _decode(row)
 
 
 def submit(brief_id: int, channel: str = "voice") -> int:
-    """Start the search: fill defaults for skipped optional questions, queue the job,
-    and return its id. Refused while any required question is unanswered."""
-    brief = _open(brief_id)
-    missing = [
-        q.key for q in QUESTIONS[brief["kind"]] if q.required and q.key not in brief["answers"]
-    ]
-    if missing:
-        raise BriefError(f"still need: {', '.join(missing)}")
-    params = {q.key: brief["answers"].get(q.key, q.default) for q in QUESTIONS[brief["kind"]]}
-    params["brief_id"] = brief_id
-    if "max_results" in params:  # a number you said, or just the default?
-        params["max_results_given"] = "max_results" in brief["answers"]
-    job_id = jobs.enqueue(brief["kind"], params)
-    with connect() as conn:
-        conn.execute(
-            """UPDATE briefs SET status = 'submitted', job_id = ?, last_channel = ?,
-               updated_at = ? WHERE id = ?""",
-            (job_id, channel, _now(), brief_id),
-        )
+    """Queue a ready search once and return its job id, including on repeat submission."""
+    with connect_with(BRIEFS_SCHEMA + jobs.JOBS_SCHEMA) as conn:
+        # Serialize submit, answer, and cancel before reading the brief's state.
+        conn.execute("BEGIN IMMEDIATE")
+        brief = _open(conn, brief_id, allow_submitted=True)
+        if brief["status"] == "submitted":
+            job_id = brief["job_id"]
+            wake = (
+                conn.execute(
+                    "SELECT 1 FROM jobs WHERE id = ? AND status = 'queued'", (job_id,)
+                ).fetchone()
+                is not None
+            )
+        else:
+            questions = QUESTIONS[brief["kind"]]
+            answers = brief["answers"]
+            missing = [q.key for q in questions if q.required and q.key not in answers]
+            if missing:
+                raise BriefError(f"still need: {', '.join(missing)}")
+            params = {q.key: answers.get(q.key, q.default) for q in questions}
+            params["brief_id"] = brief_id
+            if "max_results" in params:  # a number you said, or just the default?
+                params["max_results_given"] = "max_results" in answers
+            job_id = jobs.insert(conn, brief["kind"], params)
+            conn.execute(
+                """UPDATE briefs SET status = 'submitted', job_id = ?, last_channel = ?,
+                   updated_at = ? WHERE id = ?""",
+                (job_id, channel, _now(), brief_id),
+            )
+            wake = True
+    if wake:
+        autostart.ensure_worker()
     return job_id
 
 
 def cancel(brief_id: int) -> None:
-    _open(brief_id)
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _open(conn, brief_id)
         conn.execute(
             "UPDATE briefs SET status = 'cancelled', updated_at = ? WHERE id = ?",
             (_now(), brief_id),

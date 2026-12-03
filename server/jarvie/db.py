@@ -3,9 +3,6 @@ import sqlite3
 from .config import DB_PATH
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS facts (
-    key TEXT PRIMARY KEY, value TEXT, updated_at TEXT
-);
 CREATE TABLE IF NOT EXISTS sleep (
     date TEXT PRIMARY KEY, total_min INTEGER, hrv REAL
 );

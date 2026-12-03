@@ -1,3 +1,5 @@
+"""Development notes for the Jarvie project."""
+
 from datetime import datetime
 
 from .config import TZ

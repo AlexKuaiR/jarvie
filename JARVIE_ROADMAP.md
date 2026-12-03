@@ -79,6 +79,10 @@ Complete in this order before expanding into new standalone agents:
 4. **Reliable reminders and automation:** make scheduled work and notifications function independently of active voice sessions.
 5. **Unified daily briefing:** combine calendar, tasks, reminders, and background-agent results into one useful morning and evening experience.
 
+Development notes, paper notes, and outreach contact facts belong to their existing features.
+Older SQLite databases can contain a legacy `facts` table. The persistent memory build should
+account for that table and preserve its data during migration.
+
 After this batch, prioritize desktop/workspace control and the projector display, then adaptive scheduling. Do not delay the core assistant while developing experimental models.
 
 ## Product and architecture principles

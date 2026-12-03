@@ -20,6 +20,9 @@ includes a **literature graph** built from your Zotero library and its citations
 - **Startup briefing**: when you connect, Jarvie mentions the most urgent deadlines due this week.
   Say "got it" to mute one for 3 days. Anything due today or tomorrow is always mentioned, even if
   muted.
+- **Daily briefing** combines Google Calendar events, personal deadlines, deadlines for postings
+  marked interested, and recent background jobs. Ask Jarvie for your daily briefing or open
+  **Agenda** at `http://localhost:7861/agenda` in the local dashboard.
 
 ## Roadmap
 
@@ -111,6 +114,8 @@ Local data (the deadlines database and Google credentials) lives in `~/jarvie-da
 repo.
 
 For contributor checks, Docker, and Serena, see [Local development setup](docs/development.md).
+
+To start the local dashboard, run `uv run python -m jarvie.dashboard` from `server/`.
 
 ## Usage bars
 

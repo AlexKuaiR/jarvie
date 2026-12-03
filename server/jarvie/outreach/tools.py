@@ -216,11 +216,10 @@ async def revise_email(params: FunctionCallParams, outreach_id: int, instruction
 
 
 async def add_contact_fact(params: FunctionCallParams, contact_id: int, fact: str):
-    """Remember something true about a person, so emails to them can use it.
+    """Save a user-provided fact on a contact for outreach drafts.
 
-    Call this when the user tells you something about someone: "I met Sam at the
-    career fair", "she runs the platform team", "he was my TA for CS 61B". Use the
-    user's words. Emails only mention stored facts, so this is how new details get in.
+    Use this when the user wants to update a specific outreach contact, such as
+    "add to Sam's contact that we met at the career fair". Use the user's words.
     """
     try:
         key = contacts.add_fact(contact_id, fact)

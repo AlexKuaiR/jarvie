@@ -70,10 +70,22 @@
   <tr>
     <td>{{ m.name }} <span class="muted">{{ m.company or "" }}</span></td>
     <td>{{ m.subject }}</td>
-    <td>{{ m.status }}{% if m.gmail_message_id and m.gmail_message_id.startswith("dryrun-") %} <span class="pill">dry run</span>{% endif %}</td>
+    <td>{% if m.status == "delivery_review" %}Delivery needs review{% elif m.status == "sending" %}Sending or interrupted{% else %}{{ m.status }}{% endif %}{% if m.gmail_message_id and m.gmail_message_id.startswith("dryrun-") %} <span class="pill">dry run</span>{% endif %}</td>
     <td class="muted">{{ (m.sent_at or m.scheduled_at or "")[:16] }}</td>
     <td>
       {% if m.status in ("approved", "scheduled") %}<form method="post" action="/outreach/{{ m.id }}/status" class="inline"><input type="hidden" name="status" value="stopped"><button>Cancel</button></form>{% endif %}
+      {% if m.status in ("sending", "delivery_review") %}
+      <details>
+        <summary>Review delivery</summary>
+        <p>Check Gmail’s Sent folder or the dry-run outbox. Return to draft only if the message was never sent.</p>
+        <form method="post" action="/outreach/{{ m.id }}/review-delivery">
+          <input type="hidden" name="status" value="{{ m.status }}">
+          <label><input type="checkbox" name="confirmed" value="yes" required> I checked delivery{% if m.status == "sending" %} and stopped the worker{% endif %}.</label>
+          <button name="action" value="draft">Return to draft</button>
+          <button name="action" value="close">Close without resending</button>
+        </form>
+      </details>
+      {% endif %}
       {% if m.status == "replied" and m.posting_id %}<form method="post" action="/outreach/{{ m.id }}/coffee" class="inline"><button>Had coffee chat ☕</button></form>{% endif %}
     </td>
   </tr>

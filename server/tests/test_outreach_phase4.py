@@ -309,7 +309,7 @@ class FakeGmail:
 
     def send(self, to, subject, body):
         if self.fail:
-            raise RuntimeError("gmail down")
+            raise sender.SendNotAttempted("could not prepare send")
         self.sent.append(to)
         return f"m{len(self.sent)}", f"t{len(self.sent)}"
 
@@ -325,6 +325,91 @@ def test_replies_and_bounces_are_recorded_and_failures_retry():
     gmail = FakeGmail(states={"t1": "replied", "t2": "bounced"})
     sender.send_due(gmail, now=at("2026-10-28T23:00"))
     assert sender.check_replies(gmail) == {a: "replied", b: "bounced"}
+
+
+def test_unknown_send_outcome_waits_for_review():
+    [oid] = approved(1)
+    sender.schedule_approved(now=at("2026-10-28T10:00"))
+
+    class LostResponseMailer(FakeGmail):
+        def send(self, to, subject, body):
+            super().send(to, subject, body)
+            raise TimeoutError("lost response after acceptance")
+
+    gmail = LostResponseMailer()
+    assert sender.send_due(gmail, now=at("2026-10-28T10:00")) == []
+    saved = messages.get(oid)
+    assert saved is not None and saved["status"] == "delivery_review"
+    assert sender.send_due(gmail, now=at("2026-10-28T10:00")) == []
+    assert len(gmail.sent) == 1
+
+
+def test_in_progress_delivery_cannot_be_sent_twice_or_replaced():
+    [oid] = approved(1)
+    now = at("2026-10-28T10:00")
+    sender.schedule_approved(now=now)
+
+    class ConcurrentMailer(FakeGmail):
+        def send(self, to, subject, body):
+            claimed = messages.get(oid)
+            assert claimed is not None and claimed["status"] == "sending"
+            assert sender.send_due(self, now=now) == []
+            with pytest.raises(messages.OutreachRefused, match="already has an email in progress"):
+                messages.add_draft(claimed["contact_id"], "Second draft", good_body())
+            return super().send(to, subject, body)
+
+    gmail = ConcurrentMailer()
+    assert sender.send_due(gmail, now=now) == [oid]
+    assert len(gmail.sent) == 1
+
+
+def test_draft_edit_cannot_race_with_approval(monkeypatch):
+    oid = messages.add_draft(dana(), "Approved subject", good_body())
+    editable = messages._editable
+
+    def approve_after_read(outreach_id):
+        current = editable(outreach_id)
+        messages.set_status(outreach_id, "approved")
+        return current
+
+    monkeypatch.setattr(messages, "_editable", approve_after_read)
+    with pytest.raises(messages.OutreachRefused, match="only drafts can be edited"):
+        messages.edit_draft(oid, "Unapproved subject")
+    saved = messages.get(oid)
+    assert saved is not None and saved["subject"] == "Approved subject"
+    assert len(messages.revisions(oid)) == 1
+
+
+def test_interrupted_send_requires_deliberate_dashboard_review(monkeypatch):
+    [oid] = approved(1)
+    now = at("2026-10-28T10:00")
+    sender.schedule_approved(now=now)
+
+    class InterruptedMailer(FakeGmail):
+        def send(self, to, subject, body):
+            raise KeyboardInterrupt
+
+    gmail = InterruptedMailer()
+    with pytest.raises(KeyboardInterrupt):
+        sender.send_due(gmail, now=now)
+    assert sender.send_due(gmail, now=now) == []
+
+    web = TestClient(create_app())
+    route = f"/outreach/{oid}/review-delivery"
+    assert "Sending or interrupted" in web.get("/outreach").text
+    form = {"status": "sending", "action": "draft"}
+    web.post(route, data=form)
+    saved = messages.get(oid)
+    assert saved is not None and saved["status"] == "sending"
+    form["confirmed"] = "yes"
+    monkeypatch.setattr(jobs, "worker_running", lambda: True)
+    web.post(route, data=form)
+    saved = messages.get(oid)
+    assert saved is not None and saved["status"] == "sending"
+    monkeypatch.setattr(jobs, "worker_running", lambda: False)
+    web.post(route, data=form)
+    saved = messages.get(oid)
+    assert saved is not None and saved["status"] == "drafted" and saved["scheduled_at"] is None
 
 
 def test_classify_thread():
@@ -384,4 +469,20 @@ def test_outreach_page_edit_approve_reject(monkeypatch):
     web.post("/outreach/approve-all")
     assert (messages.get(a)["status"], messages.get(b)["status"]) == ("approved", "stopped")
     r = web.post(f"/outreach/{a}/status", data={"status": "sent"})
-    assert "go from approved to sent" in r.text  # refused: only the sender sends
+    assert "Choose approve or cancel" in r.text  # refused: only the sender sends
+
+
+def test_dashboard_approval_wakes_worker_after_commit(monkeypatch):
+    first = messages.add_draft(dana(), "First", good_body())
+    second = messages.add_draft(dana(email="bo@acme.bio"), "Second", good_body())
+    seen = []
+
+    def ensure_worker():
+        seen.append([row["id"] for row in messages.queue("approved")])
+
+    monkeypatch.setattr("jarvie.outreach.web.ensure_worker", ensure_worker)
+    web = TestClient(create_app())
+    web.post(f"/outreach/{first}/status", data={"status": "approved"})
+    web.post("/outreach/approve-all")
+    web.post("/outreach/approve-all")  # No remaining drafts to approve.
+    assert seen == [[first], [first, second]]

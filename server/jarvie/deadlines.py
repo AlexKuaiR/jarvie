@@ -33,10 +33,13 @@ def add(
 # outputs upcoming events within 7 days that are not muted, muted is set as a date to mute by
 # muted can be bypassed if no longer muted or if the deadline is within a day or if function
 # is called in a question for my upcoming rather than on startup
-def upcoming(days: int = 7, include_muted: bool = False) -> list[dict]:
-    today = datetime.now(TZ).date()
+def upcoming(
+    days: int = 7, include_muted: bool = False, *, now: datetime | None = None
+) -> list[dict]:
+    now = now or datetime.now(TZ)
+    today = now.date()
     horizon = today + timedelta(days=days)
-    now_iso = datetime.now(TZ).isoformat()
+    now_iso = now.isoformat()
     sql = "SELECT * FROM deadlines WHERE completed_at is NULL AND date >= ? AND date <= ?"
     args = [today.isoformat(), horizon.isoformat()]
 
@@ -112,10 +115,10 @@ def mute(item_id: int, days: int = 3) -> bool:
 
 
 # get overdue assignments
-def overdue() -> list[dict]:
+def overdue(*, now: datetime | None = None) -> list[dict]:
     # Compare dates, not datetimes: stored dates are "YYYY-MM-DD", and as strings
     # "2026-10-04" < "2026-10-04T17:00..." would make anything due today look overdue.
-    today = datetime.now(TZ).date()
+    today = (now or datetime.now(TZ)).date()
     sql = "SELECT * FROM deadlines WHERE completed_at is NULL AND date < ? ORDER BY date"
     with connect() as conn:
         rows = conn.execute(sql, (today.isoformat(),)).fetchall()

@@ -9,6 +9,7 @@ outreach), so none of them depends on another.
 
 import time
 from datetime import datetime
+from sqlite3 import Connection
 
 from .config import TZ
 from .storage import connect_with, dumps, loads
@@ -68,14 +69,19 @@ def _decode(r) -> dict:
     return out
 
 
-def enqueue(kind: str, params: dict | None = None) -> int:
+def insert(conn: Connection, kind: str, params: dict | None = None) -> int:
+    """Add a job inside the caller's transaction. Wake the worker after committing."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {sorted(KINDS)}")
+    return conn.execute(
+        "INSERT INTO jobs (kind, params, created_at) VALUES (?, ?, ?) RETURNING id",
+        (kind, dumps(params or {}), _now()),
+    ).fetchone()[0]
+
+
+def enqueue(kind: str, params: dict | None = None) -> int:
     with connect() as conn:
-        job_id = conn.execute(
-            "INSERT INTO jobs (kind, params, created_at) VALUES (?, ?, ?)",
-            (kind, dumps(params or {}), _now()),
-        ).lastrowid
+        job_id = insert(conn, kind, params)
     # Inserted first, so a worker that's about to go idle sees this job and stays.
     from .autostart import ensure_worker
 
@@ -128,7 +134,12 @@ def retry(job_id: int) -> bool:
                started_at = NULL, finished_at = NULL WHERE id = ? AND status = 'failed'""",
             (job_id,),
         )
-        return cur.rowcount > 0
+        changed = cur.rowcount > 0
+    if changed:
+        from .autostart import ensure_worker
+
+        ensure_worker()
+    return changed
 
 
 def requeue(job_id: int) -> None:
@@ -166,6 +177,24 @@ def fail(job_id: int, error: str, cost_usd: float = 0.0) -> None:
 def recent(limit: int = 20) -> list[dict]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [_decode(r) for r in rows]
+
+
+def for_briefing(limit: int = 5) -> list[dict]:
+    """Return up to limit active jobs and up to limit recent finishes."""
+    limit = max(0, limit)
+    with connect() as conn:
+        # Both reads need the same snapshot when a job finishes between them.
+        conn.execute("BEGIN")
+        rows = conn.execute(
+            "SELECT * FROM jobs WHERE status IN ('queued', 'running') ORDER BY id LIMIT ?",
+            (limit,),
+        ).fetchall()
+        rows += conn.execute(
+            """SELECT * FROM jobs WHERE status IN ('done', 'failed')
+               ORDER BY finished_at DESC, id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
     return [_decode(r) for r in rows]
 
 

@@ -42,6 +42,17 @@ def test_answering_with_start_queues_the_job(prof):
     assert briefs.get(bid)["status"] == "submitted"
 
 
+def test_answering_by_text_preserves_channel_when_queuing(prof):
+    bid = call(start_brief, kind="find_contacts")["brief_id"]
+    result = call(answer_brief, brief_id=bid, answers=CONTACT_SEARCH, channel="text", start=True)
+
+    assert result["started"] is True
+    assert result["status"] == "queued"
+    brief = briefs.get(bid)
+    assert brief is not None
+    assert brief["last_channel"] == "text"
+
+
 def test_start_brief_can_start_in_one_call(prof):
     result = call(start_brief, kind="find_contacts", answers=CONTACT_SEARCH, start=True)
     assert result["started"] is True and jobs.get(result["job_id"])

@@ -38,8 +38,10 @@ CREATE TABLE IF NOT EXISTS outreach (
 );
 -- At most one live email thread per person: the database itself refuses a second one,
 -- so a bug elsewhere can't double-email anyone.
-CREATE UNIQUE INDEX IF NOT EXISTS outreach_one_active_per_contact
-    ON outreach(contact_id) WHERE status IN ('drafted', 'approved', 'scheduled', 'sent');
+CREATE UNIQUE INDEX IF NOT EXISTS outreach_one_active_delivery_per_contact
+    ON outreach(contact_id) WHERE status IN
+        ('drafted', 'approved', 'scheduled', 'sending', 'delivery_review', 'sent');
+DROP INDEX IF EXISTS outreach_one_active_per_contact;
 -- Every version of a draft: the first one, each rewrite with Jarvie, your own edits.
 CREATE TABLE IF NOT EXISTS outreach_revisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

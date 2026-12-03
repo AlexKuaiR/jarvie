@@ -9,11 +9,11 @@ only, so nothing is reachable from other machines.
 
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import briefs, jobs
+from . import agenda, briefs, jobs
 
 templates = Jinja2Templates(directory=str(Path(__file__).with_name("dashboard_templates")))
 
@@ -135,12 +135,19 @@ def add_brief_and_job_routes(app: FastAPI) -> None:
         return back("/briefs")
 
     @app.get("/jobs", response_class=HTMLResponse)
-    def jobs_page(request: Request, error: str | None = None):
+    def jobs_page(request: Request, error: str | None = None, job_id: int | None = None):
+        if job_id is None:
+            items = jobs.recent(50)
+        else:
+            job = jobs.get(job_id)
+            items = [job] if job else []
+            if job is None:
+                error = f"Job {job_id} was not found."
         return render(
             request,
             "jobs.html",
             "/jobs",
-            items=jobs.recent(50),
+            items=items,
             spent=jobs.spent_today(),
             error=error,
         )
@@ -159,6 +166,12 @@ def create_app() -> FastAPI:
     NAV.clear()
     app = FastAPI(title="Jarvie dashboard", docs_url=None, redoc_url=None)
     career_web.add_routes(app)
+    NAV.append(("/agenda", "Agenda"))
+
+    @app.get("/agenda", response_class=HTMLResponse)
+    def agenda_page(request: Request, days: int = Query(1, ge=1, le=7)):
+        return render(request, "agenda.html", "/agenda", day=agenda.daily_briefing(days))
+
     add_brief_and_job_routes(app)
     outreach_web.add_routes(app)
     return app

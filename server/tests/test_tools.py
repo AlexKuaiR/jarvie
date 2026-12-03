@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 from pipecat.processors.aggregators.llm_context import LLMContext
 
-from jarvie import calendar, deadlines, note, tools
+from jarvie import calendar, deadlines, jobs, note, tools
 from jarvie.config import TZ
 from jarvie.db import connect
 
@@ -44,6 +44,7 @@ def test_tool_schemas_required_fields():
     required = {s.name: s.required for s in schemas}
     assert required == {
         "get_events": [],
+        "get_daily_briefing": [],
         "get_deadlines": [],
         "add_deadlines": ["name", "date"],
         "complete_deadline": ["item_id"],
@@ -69,9 +70,12 @@ def test_briefing_none_when_nothing_due():
 
 
 def test_briefing_mentions_upcoming_item():
-    deadlines.add(name="Midterm 1", date=in_days(2))
+    deadlines.add(name="Midterm 1", date=in_days(7))
+    deadlines.add(name="Midterm 2", date=in_days(8))
     brief = tools.briefing()
+    assert brief is not None
     assert "Midterm 1" in brief
+    assert "Midterm 2" not in brief
     assert "mute_deadline" in brief
     # Finishing an upcoming item should complete it, not just mute it.
     assert "complete_deadline" in brief
@@ -93,6 +97,35 @@ def test_briefing_asks_to_mention_upcoming_alongside_overdue():
     assert "Chem homework" in brief
     assert "Data 88 project" in brief
     assert "Mention" in brief
+
+
+def test_reconnect_briefing_reports_job_counts_without_calendar_or_external_text(monkeypatch):
+    def unexpected_calendar(*_):
+        pytest.fail("startup contacted the calendar")
+
+    monkeypatch.setattr(calendar, "agenda_events", unexpected_calendar)
+    finished = jobs.enqueue("discover_postings")
+    jobs.finish(finished, {"summary": "Result text from an external source"})
+    failed = jobs.enqueue("find_contacts")
+    jobs.fail(failed, "Provider-specific error")
+
+    brief = tools.briefing()
+    assert brief is not None
+    assert "1 finished and 1 failed" in brief
+    assert "Result text" not in brief
+    assert "Provider-specific error" not in brief
+
+
+def test_daily_briefing_tool_returns_local_items_and_reports_calendar_failure(monkeypatch):
+    def offline(*_):
+        raise ConnectionError("calendar unavailable")
+
+    monkeypatch.setattr(calendar, "agenda_events", offline)
+    item_id = deadlines.add("Assignment", in_days(0))
+    result = call(tools.get_daily_briefing)
+    assert [(item["source"], item["id"]) for item in result["items"]] == [("deadline", item_id)]
+    assert result["calendar_available"] is False
+    assert call(tools.get_daily_briefing, days=8) == {"error": "days must be between 1 and 7"}
 
 
 # --- deadline tools ----------------------------------------------------------

@@ -1,6 +1,6 @@
 import pytest
 
-from jarvie import jobs
+from jarvie import autostart, jobs
 
 pytestmark = pytest.mark.usefixtures("temp_db")
 
@@ -41,3 +41,37 @@ def test_outreach_kinds_are_independent_of_career():
 def test_unknown_job_kind():
     with pytest.raises(ValueError):
         jobs.enqueue("apply_everywhere")
+
+
+def test_retry_wakes_worker_once_the_job_is_committed(monkeypatch):
+    job_id = jobs.enqueue("find_email")
+    jobs.fail(job_id, "simulated lookup failure")
+    states = []
+
+    def check_status_at_wake():
+        job = jobs.get(job_id)
+        assert job is not None
+        states.append(job["status"])
+
+    monkeypatch.setattr(autostart, "ensure_worker", check_status_at_wake)
+
+    assert jobs.retry(job_id)
+    assert not jobs.retry(job_id)
+    assert states == ["queued"]
+
+
+def test_briefing_caps_results_and_orders_by_activity_then_finish_time(monkeypatch):
+    old = jobs.enqueue("discover_postings")
+    newer = jobs.enqueue("find_contacts")
+    active = jobs.enqueue("find_email")
+    queued = jobs.enqueue("write_document")
+    jobs.claim(old)
+    jobs.claim(newer)
+    jobs.claim(active)
+    monkeypatch.setattr(jobs, "_now", lambda: "2026-12-03T09:00:00")
+    jobs.fail(newer, "Lookup refused")
+    monkeypatch.setattr(jobs, "_now", lambda: "2026-12-03T10:00:00")
+    jobs.finish(old, {})
+
+    assert [job["id"] for job in jobs.for_briefing(1)] == [active, old]
+    assert [job["id"] for job in jobs.for_briefing(2)] == [active, queued, old, newer]

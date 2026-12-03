@@ -1,6 +1,10 @@
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 
-from jarvie import briefs, jobs
+from jarvie import autostart, briefs, jobs
 
 pytestmark = pytest.mark.usefixtures("temp_db")
 
@@ -38,6 +42,56 @@ def test_submit_refused_until_required_answered():
     with pytest.raises(briefs.BriefError, match="still need: fields, term"):
         briefs.submit(bid)
     assert jobs.recent() == []
+
+
+def _ready_brief():
+    return briefs.start(
+        "discover_postings",
+        prefill={
+            "kinds": ["internship"],
+            "fields": ["biology"],
+            "term": "Summer 2027",
+            "search_beyond_boards": "no",
+            "ai_score": "none",
+        },
+    )
+
+
+def test_two_channels_submitting_the_same_brief_share_one_job():
+    bid = _ready_brief()
+    barrier = Barrier(2)
+
+    def submit(channel):
+        barrier.wait(timeout=5)
+        return briefs.submit(bid, channel)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(submit, ("voice", "dashboard"))
+
+    brief = briefs.get(bid)
+    assert brief is not None
+    assert first == second == brief["job_id"]
+    assert briefs.submit(bid, "text") == first
+    assert [job["id"] for job in jobs.recent()] == [first]
+
+
+def test_failed_brief_update_rolls_back_job_and_does_not_wake_worker(monkeypatch):
+    bid = _ready_brief()
+    wakes = []
+    monkeypatch.setattr(autostart, "ensure_worker", lambda: wakes.append(True))
+    with briefs.connect() as conn:
+        conn.execute(
+            """CREATE TRIGGER fail_submit BEFORE UPDATE OF status ON briefs
+               BEGIN SELECT RAISE(ABORT, 'injected brief update failure'); END"""
+        )
+
+    with pytest.raises(sqlite3.IntegrityError, match="injected brief update failure"):
+        briefs.submit(bid, "dashboard")
+
+    brief = briefs.get(bid)
+    assert brief is not None
+    assert brief["status"] == "open"
+    assert jobs.recent() == [] and wakes == []
 
 
 def test_required_questions_are_asked_first():

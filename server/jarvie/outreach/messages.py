@@ -1,4 +1,4 @@
-"""Email drafts and their path to being sent: drafted -> approved -> scheduled -> sent."""
+"""Email drafts, approval, and delivery state."""
 
 import sqlite3
 from datetime import datetime
@@ -16,6 +16,8 @@ TRANSITIONS = {
     "drafted": {"approved", "stopped"},
     "approved": {"scheduled", "drafted", "stopped"},
     "scheduled": {"sent", "approved", "stopped"},
+    "sending": set(),
+    "delivery_review": set(),
     "sent": {"replied", "bounced", "stopped"},
     "replied": set(),
     "bounced": set(),
@@ -76,10 +78,10 @@ def add_draft(
                     now,
                 ),
             ).lastrowid
+            _record(conn, outreach_id, "jarvie")
     except sqlite3.IntegrityError as e:
         # The partial unique index: this person already has a live thread.
         raise OutreachRefused(f"{contact['name']} already has an email in progress") from e
-    _record(outreach_id, "jarvie")
     return outreach_id
 
 
@@ -89,16 +91,16 @@ def _decode(r) -> dict:
     return out
 
 
-def _record(outreach_id: int, by: str, instruction: str | None = None) -> None:
+def _record(
+    conn: sqlite3.Connection, outreach_id: int, by: str, instruction: str | None = None
+) -> None:
     """Save the draft as it is now as a version, so any version can be restored."""
-    m = get(outreach_id)
-    with connect() as conn:
-        conn.execute(
-            """INSERT INTO outreach_revisions
-               (outreach_id, subject, body, summary, by, instruction, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (outreach_id, m["subject"], m["body"], dumps(m["summary"]), by, instruction, _now()),
-        )
+    conn.execute(
+        """INSERT INTO outreach_revisions
+           (outreach_id, subject, body, summary, by, instruction, created_at)
+           SELECT id, subject, body, summary, ?, ?, ? FROM outreach WHERE id = ?""",
+        (by, instruction, _now(), outreach_id),
+    )
 
 
 def _editable(outreach_id: int) -> dict:
@@ -114,6 +116,19 @@ def get(outreach_id: int) -> dict | None:
     return _decode(r) if r else None
 
 
+def _change_status(
+    outreach_id: int, previous: str, status: str, fields: dict, require_contact: bool = False
+) -> bool:
+    values = {"status": status, "updated_at": _now(), **fields}
+    sets = ", ".join(f"{key} = ?" for key in values)
+    sql = f"UPDATE outreach SET {sets} WHERE id = ? AND status = ?"
+    if require_contact:
+        sql += """ AND EXISTS (SELECT 1 FROM contacts
+                              WHERE id = outreach.contact_id AND do_not_contact = 0)"""
+    with connect() as conn:
+        return conn.execute(sql, (*values.values(), outreach_id, previous)).rowcount > 0
+
+
 def set_status(outreach_id: int, status: str, **fields) -> None:
     """Move an email along its path. fields may set scheduled_at, sent_at,
     gmail_message_id or gmail_thread_id."""
@@ -125,14 +140,60 @@ def set_status(outreach_id: int, status: str, **fields) -> None:
         raise OutreachRefused(f"no outreach {outreach_id}")
     if status not in TRANSITIONS[current["status"]]:
         raise OutreachRefused(f"can't go from {current['status']} to {status}")
-    if status in ("approved", "scheduled", "sent"):
+    require_contact = status in ("approved", "scheduled", "sent")
+    if require_contact:
         contact = contacts.get(current["contact_id"])
         if contact["do_not_contact"]:
             raise OutreachRefused(f"{contact['name']} is marked do-not-contact")
-    values = {"status": status, "updated_at": _now(), **fields}
-    sets = ", ".join(f"{k} = ?" for k in values)
+    if not _change_status(outreach_id, current["status"], status, fields, require_contact):
+        raise OutreachRefused("the email status or contact changed")
+
+
+def claim_delivery(outreach_id: int, scheduled_at: str) -> dict | None:
+    """Claim the checked schedule once and return a snapshot of the approved email."""
     with connect() as conn:
-        conn.execute(f"UPDATE outreach SET {sets} WHERE id = ?", (*values.values(), outreach_id))
+        row = conn.execute(
+            """UPDATE outreach SET status = 'sending', updated_at = ?
+               WHERE id = ? AND status = 'scheduled' AND scheduled_at = ?
+                 AND EXISTS (
+                    SELECT 1 FROM contacts WHERE id = outreach.contact_id
+                    AND do_not_contact = 0 AND email IS NOT NULL AND email != ''
+                 )
+               RETURNING contact_id, subject, body,
+                         (SELECT email FROM contacts WHERE id = outreach.contact_id) AS email""",
+            (_now(), outreach_id, scheduled_at),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def finish_delivery(
+    outreach_id: int, status: str, *, message_id: str | None = None, thread_id: str | None = None
+) -> None:
+    """Resolve a claimed send. Reschedule only when the provider call was never attempted."""
+    if status not in ("sent", "scheduled", "delivery_review", "stopped"):
+        raise ValueError(f"invalid delivery outcome: {status}")
+    fields = (
+        {"sent_at": _now(), "gmail_message_id": message_id, "gmail_thread_id": thread_id}
+        if status == "sent"
+        else {}
+    )
+    if _change_status(
+        outreach_id, "sending", status, fields, require_contact=status == "scheduled"
+    ):
+        return
+    if status == "scheduled" and _change_status(outreach_id, "sending", "stopped", {}):
+        return  # The provider was never called and the contact was blocked during the attempt.
+    raise OutreachRefused("the send is no longer in progress")
+
+
+def resolve_delivery(outreach_id: int, previous: str, return_to_draft: bool) -> None:
+    """Close a reviewed send or return it to the draft queue for fresh approval."""
+    if previous not in ("sending", "delivery_review"):
+        raise OutreachRefused("only an unresolved send can be reviewed")
+    status = "drafted" if return_to_draft else "stopped"
+    fields = {"scheduled_at": None} if return_to_draft else {}
+    if not _change_status(outreach_id, previous, status, fields, require_contact=return_to_draft):
+        raise OutreachRefused("the send status or contact changed")
 
 
 def edit_draft(outreach_id: int, subject: str | None = None, body: str | None = None) -> None:
@@ -145,22 +206,27 @@ def edit_draft(outreach_id: int, subject: str | None = None, body: str | None = 
     if (subject, body) == (current["subject"], current["body"]):
         return  # nothing changed, so no new version
     with connect() as conn:
-        conn.execute(
-            "UPDATE outreach SET subject = ?, body = ?, updated_at = ? WHERE id = ?",
+        cur = conn.execute(
+            """UPDATE outreach SET subject = ?, body = ?, updated_at = ?
+               WHERE id = ? AND status = 'drafted'""",
             (subject, body, _now(), outreach_id),
         )
-    _record(outreach_id, "you")
+        if not cur.rowcount:
+            raise OutreachRefused("only drafts can be edited")
+        _record(conn, outreach_id, "you")
 
 
 def revise(outreach_id: int, subject: str, body: str, summary: dict, instruction: str) -> None:
     """Replace a draft with Jarvie's rewrite, keeping the old one as a version."""
-    _editable(outreach_id)
     with connect() as conn:
-        conn.execute(
-            "UPDATE outreach SET subject = ?, body = ?, summary = ?, updated_at = ? WHERE id = ?",
+        cur = conn.execute(
+            """UPDATE outreach SET subject = ?, body = ?, summary = ?, updated_at = ?
+               WHERE id = ? AND status = 'drafted'""",
             (subject.strip(), body.strip(), dumps(summary), _now(), outreach_id),
         )
-    _record(outreach_id, "jarvie", instruction)
+        if not cur.rowcount:
+            raise OutreachRefused("only drafts can be edited")
+        _record(conn, outreach_id, "jarvie", instruction)
 
 
 def revisions(outreach_id: int) -> list[dict]:
@@ -179,11 +245,14 @@ def restore(outreach_id: int, revision_id: int) -> None:
     if old is None:
         raise OutreachRefused(f"no version {revision_id} of this draft")
     with connect() as conn:
-        conn.execute(
-            "UPDATE outreach SET subject = ?, body = ?, summary = ?, updated_at = ? WHERE id = ?",
+        cur = conn.execute(
+            """UPDATE outreach SET subject = ?, body = ?, summary = ?, updated_at = ?
+               WHERE id = ? AND status = 'drafted'""",
             (old["subject"], old["body"], dumps(old["summary"]), _now(), outreach_id),
         )
-    _record(outreach_id, "you", f"went back to version {revision_id}")
+        if not cur.rowcount:
+            raise OutreachRefused("only drafts can be edited")
+        _record(conn, outreach_id, "you", f"went back to version {revision_id}")
 
 
 def queue(status: str | None = None) -> list[dict]:

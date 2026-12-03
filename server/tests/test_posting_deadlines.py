@@ -2,6 +2,7 @@
 never applied to are hidden as expired (kept, not deleted)."""
 
 from datetime import date, timedelta
+from sqlite3 import OperationalError
 
 import pytest
 from career_fakes import call, write_profile
@@ -56,6 +57,63 @@ def test_past_due_and_never_applied_expires():
     assert {p["id"] for p in postings.search(status="expired")} == {untouched, interested}
     assert postings.get(untouched)["status"] == "expired"  # ...but kept, not deleted
     assert "never applied" in postings.history(untouched)[-1]["note"]
+
+
+@pytest.mark.parametrize("change", ["status", "deadline"])
+def test_expiry_and_interleaved_manual_change_are_consistent(monkeypatch, change):
+    pid = save("Tracked Intern", "2026-10-29", "interested")
+    connect = postings.connect
+
+    def edit():
+        with connect() as conn:
+            conn.execute("PRAGMA busy_timeout = 0")
+            if change == "status":
+                conn.execute(
+                    "UPDATE applications SET status = 'applied' WHERE posting_id = ?", (pid,)
+                )
+            else:
+                conn.execute("UPDATE postings SET deadline = '2026-11-03' WHERE id = ?", (pid,))
+
+    interleaved = []
+
+    class ConnectionProxy:
+        def __init__(self):
+            self.conn = connect()
+
+        def __enter__(self):
+            self.conn.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.conn.__exit__(*args)
+
+        def execute(self, sql, *args):
+            result = self.conn.execute(sql, *args)
+            if "SELECT postings.id, postings.deadline" in sql:
+                # Finish reading the candidate before a second connection attempts an edit.
+                rows = result.fetchall()
+                try:
+                    edit()
+                except OperationalError as exc:
+                    assert "locked" in str(exc)
+                    interleaved.append(False)
+                else:
+                    interleaved.append(True)
+                return type("Candidates", (), {"fetchall": lambda _: rows})()
+            return result
+
+    with monkeypatch.context() as context:
+        context.setattr(postings, "connect", ConnectionProxy)
+        expired = postings.expire_past_due(TODAY)
+
+    assert len(interleaved) == 1
+    if interleaved[0]:
+        assert expired == []
+        posting = postings.get(pid)
+        assert posting is not None and posting["status"] != "expired"
+    else:
+        assert expired == [pid]
+        assert postings.history(pid)[-1]["status"] == "expired"
 
 
 def test_naming_an_expired_posting_still_finds_it():

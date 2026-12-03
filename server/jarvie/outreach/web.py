@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 
 from .. import jobs
+from ..autostart import ensure_worker
 from ..dashboard import NAV, back, render
 from . import contacts, messages, sender
 from .writer import facts_of
@@ -97,10 +98,29 @@ def add_routes(app: FastAPI) -> None:
 
     @app.post("/outreach/{outreach_id}/status")
     async def set_status(outreach_id: int, request: Request):
-        form = await request.form()
+        status = str((await request.form()).get("status", ""))
         try:
-            messages.set_status(outreach_id, str(form.get("status", "")))
-        except (messages.OutreachRefused, KeyError) as e:
+            if status not in ("approved", "stopped"):
+                return back("/outreach", "Choose approve or cancel")
+            messages.set_status(outreach_id, status)
+        except messages.OutreachRefused as e:
+            return back("/outreach", str(e))
+        if status == "approved":
+            ensure_worker()
+        return back("/outreach")
+
+    @app.post("/outreach/{outreach_id}/review-delivery")
+    async def review_delivery(outreach_id: int, request: Request):
+        form = await request.form()
+        previous = str(form.get("status", ""))
+        action = form.get("action")
+        if form.get("confirmed") != "yes" or action not in ("draft", "close"):
+            return back("/outreach", "Confirm you checked the delivery before resolving it")
+        if previous == "sending" and jobs.worker_running():
+            return back("/outreach", "Wait for the worker to stop before reviewing this delivery")
+        try:
+            messages.resolve_delivery(outreach_id, previous, return_to_draft=action == "draft")
+        except messages.OutreachRefused as e:
             return back("/outreach", str(e))
         return back("/outreach")
 
@@ -135,11 +155,15 @@ def add_routes(app: FastAPI) -> None:
 
     @app.post("/outreach/approve-all")
     def approve_all():
+        approved = False
         for m in messages.queue("drafted"):
             try:
                 messages.set_status(m["id"], "approved")
             except messages.OutreachRefused:
                 continue  # e.g. marked do-not-contact since it was drafted
+            approved = True
+        if approved:
+            ensure_worker()
         return back("/outreach")
 
     @app.post("/outreach/{outreach_id}/coffee")
