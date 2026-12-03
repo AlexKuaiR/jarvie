@@ -1,7 +1,6 @@
 # Jarvie — ambient dorm assistant
 
-Personal dorm assistant. Long-term differentiators: the **sleep-aware scheduler**
-and **literature graph**. Preserve those goals without building speculative infrastructure.
+Personal dorm assistant. The **literature graph** is a long-term goal.
 
 ## Working rules
 
@@ -136,8 +135,8 @@ Implement only when requested; inspect existing pieces before designing extensio
   observations/suggestions, including voice. Verify authorized account access and data
   delays; do not assume Fidelity API/streaming access. Trades remain manually decided
   and executed; automated order placement is outside scope.
-- **Scheduler/literature:** sleep debt + circadian phase versus calendar density;
-  Zotero SQLite, Semantic Scholar citation relationships, full-text PDF grounding.
+- **Literature graph.** Use the Zotero SQLite library, Semantic Scholar citation relationships,
+  and ground answers in full-text PDFs.
   Existing paper storage is only the starting point.
 
 Promote plans to implemented status only after inspecting implementation/integration

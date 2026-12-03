@@ -2,11 +2,8 @@
 
 An ambient voice assistant for a dorm room, built on [Pipecat](https://github.com/pipecat-ai/pipecat).
 
-The goal isn't another wake word → speech-to-text → LLM → text-to-speech clone. What sets Jarvie
-apart are two planned pieces: a **sleep-aware scheduler** that weighs sleep debt and circadian phase
-against how packed your calendar is, and a **literature graph** built from your Zotero library and
-its citations. Today Jarvie handles voice, your calendar and academic deadlines; the rest is on the
-roadmap below.
+Today Jarvie handles voice conversations, calendar queries, and academic deadlines. The roadmap
+includes a **literature graph** built from your Zotero library and its citations.
 
 > **Note:** while the bot is running, say **"Jarvie"** to talk to it ("Jarvis" deliberately doesn't
 > work). Starting the bot with a full phrase like "Jarvie, wake up" via an on-device wake-word daemon
@@ -27,10 +24,6 @@ roadmap below.
 ## Roadmap
 
 ### Planned features
-- **Sleep-stage model**: a transformer that classifies sleep stages from physiological signals
-  (wearable data). Training is experimental and lives outside the bot for now.
-- **Sleep-aware scheduler**: balances sleep debt and circadian phase against calendar density, so
-  study sessions and reminders fit around how rested you actually are.
 - **Literature graph**: your local Zotero library (SQLite) plus Semantic Scholar citations, so you
   can ask about papers, authors and what cites what.
 - **Raspberry Pi edge device**: an always-on local wake-word detector with speaker identification,
