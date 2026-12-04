@@ -7,8 +7,11 @@ the SQLite file. Shared by every feature with slow, model-driven work (career se
 outreach), so none of them depends on another.
 """
 
+import os
+import socket
 import time
 from datetime import datetime
+from pathlib import Path
 from sqlite3 import Connection
 
 from .config import TZ
@@ -46,6 +49,11 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS worker_heartbeat (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     at REAL                         -- unix time; NULL after a clean shutdown
+);
+CREATE TABLE IF NOT EXISTS job_claim_owners (
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id),
+    host TEXT NOT NULL,
+    pid INTEGER NOT NULL
 );
 """
 
@@ -95,6 +103,24 @@ def get(job_id: int) -> dict | None:
     return _decode(r) if r else None
 
 
+def _owner_host() -> str:
+    host = socket.gethostname()
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        namespace = os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return host
+    return f"{host}:{boot}:{namespace}"
+
+
+def _record_claim_owner(conn: Connection, job_id: int) -> None:
+    conn.execute(
+        """INSERT INTO job_claim_owners (job_id, host, pid) VALUES (?, ?, ?)
+           ON CONFLICT (job_id) DO UPDATE SET host = excluded.host, pid = excluded.pid""",
+        (job_id, _owner_host(), os.getpid()),
+    )
+
+
 def claim_next() -> dict | None:
     """Mark the oldest queued job as running and return it, or None if the queue is empty."""
     # One UPDATE ... RETURNING statement claims the row atomically, so two workers
@@ -106,6 +132,8 @@ def claim_next() -> dict | None:
                RETURNING *""",
             (_now(),),
         ).fetchone()
+        if r is not None:
+            _record_claim_owner(conn, r["id"])
     return _decode(r) if r else None
 
 
@@ -123,16 +151,58 @@ def claim(job_id: int) -> dict | None:
                WHERE id = ? AND status = 'queued' RETURNING *""",
             (_now(), job_id),
         ).fetchone()
+        if r is not None:
+            _record_claim_owner(conn, r["id"])
     return _decode(r) if r else None
 
 
-def retry(job_id: int) -> bool:
-    """Queue a failed job again with the same parameters (e.g. after fixing a key)."""
+def _interruption_reason(conn: Connection, job_id: int) -> str | None:
+    owner = conn.execute(
+        "SELECT host, pid FROM job_claim_owners WHERE job_id = ?", (job_id,)
+    ).fetchone()
+    # Signal zero is a non-destructive process probe on POSIX.
+    if os.name == "posix" and owner is not None and owner["host"] == _owner_host():
+        try:
+            os.kill(owner["pid"], 0)
+        except ProcessLookupError:
+            return "The worker process exited before completing this job."
+        except OSError:
+            pass
+        return None  # A reused PID or permission error must never enable a retry.
+    if not _worker_running(conn):
+        return "The original worker could not be identified. Verify that it has stopped."
+    return None
+
+
+def interruption_reason(job: dict) -> str | None:
+    """Explain why a recorded running job may be safe to review for a retry."""
+    if job["status"] != "running":
+        return None
     with connect() as conn:
+        return _interruption_reason(conn, job["id"])
+
+
+def retry(job_id: int, *, interrupted_started_at: str | None = None) -> bool:
+    """Requeue a failed job, or the exact interrupted attempt the user reviewed."""
+    with connect() as conn:
+        status = "failed"
+        if interrupted_started_at is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            attempt = conn.execute(
+                "SELECT status, started_at FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+            if (
+                attempt is None
+                or attempt["status"] != "running"
+                or (attempt["started_at"] or "") != interrupted_started_at
+                or _interruption_reason(conn, job_id) is None
+            ):
+                return False
+            status = "running"
         cur = conn.execute(
             """UPDATE jobs SET status = 'queued', error = NULL, result = NULL,
-               started_at = NULL, finished_at = NULL WHERE id = ? AND status = 'failed'""",
-            (job_id,),
+               started_at = NULL, finished_at = NULL WHERE id = ? AND status = ?""",
+            (job_id, status),
         )
         changed = cur.rowcount > 0
     if changed:
@@ -238,7 +308,11 @@ def claim_start() -> bool:
 
 def worker_running() -> bool:
     with connect() as conn:
-        r = conn.execute("SELECT at FROM worker_heartbeat WHERE id = 1").fetchone()
+        return _worker_running(conn)
+
+
+def _worker_running(conn: Connection) -> bool:
+    r = conn.execute("SELECT at FROM worker_heartbeat WHERE id = 1").fetchone()
     return bool(r and r["at"] and time.time() - r["at"] < HEARTBEAT_STALE)
 
 

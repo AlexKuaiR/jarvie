@@ -1,6 +1,10 @@
+import os
+
 import pytest
+from fastapi.testclient import TestClient
 
 from jarvie import autostart, jobs
+from jarvie.dashboard import create_app
 
 pytestmark = pytest.mark.usefixtures("temp_db")
 
@@ -58,6 +62,62 @@ def test_retry_wakes_worker_once_the_job_is_committed(monkeypatch):
     assert jobs.retry(job_id)
     assert not jobs.retry(job_id)
     assert states == ["queued"]
+
+
+def test_interrupted_job_requires_review_and_recovers_while_another_worker_is_up(monkeypatch):
+    job_id = jobs.enqueue("discover_postings")
+    attempt = jobs.claim_next()
+    assert attempt is not None
+    client = TestClient(create_app())
+
+    assert "Review and retry" not in client.get("/jobs").text
+
+    def exited(pid, signal):
+        assert pid == os.getpid() and signal == 0
+        raise ProcessLookupError
+
+    with monkeypatch.context() as mock:
+        mock.setattr(os, "kill", exited)
+        jobs.heartbeat()
+        assert jobs.worker_running()
+        page = client.get("/jobs")
+        assert "Review and retry" in page.text
+        action = f"/jobs/{job_id}/recover"
+        fields = {"started_at": attempt["started_at"]}
+        assert client.post(action, data=fields, follow_redirects=False).status_code == 303
+        stored = jobs.get(job_id)
+        assert stored is not None and stored["status"] == "running"
+        assert not jobs.retry(job_id)
+        fields["confirmed"] = "yes"
+        stale = {**fields, "started_at": "2026-12-02T09:00:00"}
+        assert client.post(action, data=stale, follow_redirects=False).status_code == 303
+        stored = jobs.get(job_id)
+        assert stored is not None and stored["status"] == "running"
+        assert client.post(action, data=fields, follow_redirects=False).status_code == 303
+    stored = jobs.get(job_id)
+    assert stored is not None and stored["status"] == "queued"
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_unknown_claim_owner_requires_no_worker_heartbeat_and_an_explicit_retry(legacy):
+    job_id = jobs.enqueue("find_email")
+    attempt = jobs.claim(job_id)
+    assert attempt is not None
+    with jobs.connect() as conn:
+        if legacy:
+            conn.execute("DELETE FROM job_claim_owners WHERE job_id = ?", (job_id,))
+        else:
+            conn.execute(
+                "UPDATE job_claim_owners SET host = 'old-namespace' WHERE job_id = ?", (job_id,)
+            )
+    jobs.heartbeat()
+    assert jobs.interruption_reason(attempt) is None
+    assert not jobs.retry(job_id, interrupted_started_at=attempt["started_at"])
+
+    jobs.heartbeat(alive=False)
+    assert "could not be identified" in (jobs.interruption_reason(attempt) or "")
+    assert not jobs.retry(job_id)
+    assert jobs.retry(job_id, interrupted_started_at=attempt["started_at"])
 
 
 def test_briefing_caps_results_and_orders_by_activity_then_finish_time(monkeypatch):

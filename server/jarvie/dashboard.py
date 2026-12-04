@@ -143,6 +143,8 @@ def add_brief_and_job_routes(app: FastAPI) -> None:
             items = [job] if job else []
             if job is None:
                 error = f"Job {job_id} was not found."
+        for item in items:
+            item["interruption_reason"] = jobs.interruption_reason(item)
         return render(
             request,
             "jobs.html",
@@ -156,6 +158,18 @@ def add_brief_and_job_routes(app: FastAPI) -> None:
     def retry_job(job_id: int):
         if not jobs.retry(job_id):
             return back("/jobs", f"job {job_id} isn't a failed job")
+        return back("/jobs")
+
+    @app.post("/jobs/{job_id}/recover")
+    async def recover_job(job_id: int, request: Request):
+        form = await request.form()
+        started_at = form.get("started_at")
+        if form.get("confirmed") != "yes" or not isinstance(started_at, str):
+            return back(
+                "/jobs", "Confirm that the original worker stopped and check partial results."
+            )
+        if not jobs.retry(job_id, interrupted_started_at=started_at):
+            return back("/jobs", "That job attempt is no longer eligible for recovery.")
         return back("/jobs")
 
 

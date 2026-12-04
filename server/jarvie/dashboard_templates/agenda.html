@@ -40,7 +40,7 @@
 <h2>Background jobs</h2>
 <ul>
   {% for job in day.jobs %}
-  <li><a href="{{ job.href }}">{{ job.kind | replace("_", " ") | capitalize }} #{{ job.id }}</a> · {{ job.status }}{% if job.summary %} · {{ job.summary }}{% endif %}</li>
+  <li><a href="{{ job.href }}">{{ job.kind | replace("_", " ") | capitalize }} #{{ job.id }}</a> · {{ job.status }}{% if job.interruption_reason %} · {{ job.interruption_reason }}{% elif job.summary %} · {{ job.summary }}{% endif %}</li>
   {% else %}<li class="muted">No recent jobs.</li>{% endfor %}
 </ul>
 {% endblock %}

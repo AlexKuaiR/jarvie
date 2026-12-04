@@ -74,6 +74,7 @@ def daily_briefing(days: int = 1, *, now: datetime | None = None) -> dict:
             "id": job["id"],
             "kind": job["kind"],
             "status": job["status"],
+            "interruption_reason": jobs.interruption_reason(job),
             "summary": (job["result"] or {}).get("summary"),
             "href": f"/jobs?job_id={job['id']}#job-{job['id']}",
         }

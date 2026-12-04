@@ -194,7 +194,8 @@ async def job_status(params: FunctionCallParams, job_id: int | None = None):
     running, say so: queued jobs won't start until it is. Summarize results briefly; for postings,
     use list_postings to read them. If a result has a "summary", it says exactly what the search
     did: tell the user all of it, including every failure and shortfall, and never call a search
-    that came up short complete.
+    that came up short complete. If an interruption is reported, direct the user to Jobs in the
+    dashboard to review partial results and retry.
 
     Args:
         job_id: A specific job, from submit_brief or another tool that started one.
@@ -210,7 +211,7 @@ async def job_status(params: FunctionCallParams, job_id: int | None = None):
 
 
 def _brief(job: dict) -> dict:
-    return {
+    result = {
         "job_id": job["id"],
         "kind": job["kind"],
         "status": job["status"],
@@ -218,6 +219,9 @@ def _brief(job: dict) -> dict:
         "error": job["error"],
         "cost_usd": round(job["cost_usd"], 2),
     }
+    if reason := jobs.interruption_reason(job):
+        result["interruption_reason"] = reason
+    return result
 
 
 JOB_TOOLS = [start_brief, answer_brief, submit_brief, open_briefs, job_status]

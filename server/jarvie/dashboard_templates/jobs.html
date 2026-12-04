@@ -8,8 +8,20 @@
     <td>{{ j.id }}</td><td>{{ j.kind }}</td>
     <td class="{{ 'ok' if j.status == 'done' else ('bad' if j.status == 'failed' else '') }}">{{ j.status }}</td>
     <td class="muted">{{ j.created_at[:16] }}</td><td>${{ "%.2f" % j.cost_usd }}</td>
-    <td class="muted">{{ j.error or j.result.summary or (j.result | tojson | truncate(200)) if j.result or j.error else "" }}</td>
-    <td>{% if j.status == 'failed' %}<form method="post" action="/jobs/{{ j.id }}/retry" class="inline"><button>Retry</button></form>{% endif %}</td>
+    <td class="muted">{% if j.interruption_reason %}{{ j.interruption_reason }}{% else %}{{ j.error or j.result.summary or (j.result | tojson | truncate(200)) if j.result or j.error else "" }}{% endif %}</td>
+    <td>
+      {% if j.status == 'failed' %}<form method="post" action="/jobs/{{ j.id }}/retry" class="inline"><button>Retry</button></form>{% endif %}
+      {% if j.interruption_reason %}
+      <details>
+        <summary>Review and retry</summary>
+        <form method="post" action="/jobs/{{ j.id }}/recover">
+          <input type="hidden" name="started_at" value="{{ j.started_at or '' }}">
+          <label><input type="checkbox" name="confirmed" value="yes" required> The original worker has stopped and I checked for partial results.</label>
+          <button>Run job again</button>
+        </form>
+      </details>
+      {% endif %}
+    </td>
   </tr>
   {% else %}<tr><td colspan="7" class="muted">No jobs yet.</td></tr>{% endfor %}
 </table>
