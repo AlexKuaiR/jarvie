@@ -5,7 +5,10 @@
 <div class="grid" style="margin-bottom:16px">{% for s, n in counts.items() %}<div class="card"><div class="muted">{{ s }}</div><b>{{ n }}</b></div>{% endfor %}</div>
 
 {% if drafts %}
-<form method="post" action="/outreach/approve-all" style="margin-bottom:12px"><button class="primary">Approve all {{ drafts | length }} drafts</button></form>
+<form method="post" action="/outreach/approve-all" style="margin-bottom:12px">
+  {% for m in drafts %}<input type="hidden" name="recipient-{{ m.id }}" value="{{ m.email or '' }}">{% endfor %}
+  <button class="primary">Approve all {{ drafts | length }} drafts</button>
+</form>
 {% endif %}
 {% for m in drafts %}
 <div class="card" id="draft-{{ m.id }}" style="margin-bottom:12px">
@@ -58,7 +61,7 @@
     {% endfor %}
   </details>
   {% endif %}
-  <form method="post" action="/outreach/{{ m.id }}/status" class="inline"><input type="hidden" name="status" value="approved"><button class="primary">Approve</button></form>
+  <form method="post" action="/outreach/{{ m.id }}/status" class="inline"><input type="hidden" name="status" value="approved"><input type="hidden" name="recipient" value="{{ m.email or '' }}"><button class="primary">Approve</button></form>
   <form method="post" action="/outreach/{{ m.id }}/status" class="inline"><input type="hidden" name="status" value="stopped"><button>Reject</button></form>
 </div>
 {% else %}<p class="muted">No drafts waiting. Draft emails by voice ("draft coffee chat emails to ...") or from a people search with "draft after" on.</p>{% endfor %}
@@ -68,7 +71,7 @@
   <tr><th>To</th><th>Subject</th><th>Status</th><th>When</th><th></th></tr>
   {% for m in others %}
   <tr>
-    <td>{{ m.name }} <span class="muted">{{ m.company or "" }}</span></td>
+    <td>{{ m.name }} <span class="muted">{{ m.approved_email or m.company or "" }}</span></td>
     <td>{{ m.subject }}</td>
     <td>{% if m.status == "delivery_review" %}Delivery needs review{% elif m.status == "sending" %}Sending or interrupted{% else %}{{ m.status }}{% endif %}{% if m.gmail_message_id and m.gmail_message_id.startswith("dryrun-") %} <span class="pill">dry run</span>{% endif %}</td>
     <td class="muted">{{ (m.sent_at or m.scheduled_at or "")[:16] }}</td>

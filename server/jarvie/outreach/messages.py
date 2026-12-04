@@ -1,7 +1,7 @@
 """Email drafts, approval, and delivery state."""
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, time, timedelta
 
 from ..config import TZ
 from ..storage import dumps, loads
@@ -9,6 +9,8 @@ from . import contacts
 from .schema import connect
 
 PURPOSES = ("coffee_chat", "research_inquiry", "referral", "advice", "other")
+WINDOW_START, WINDOW_END = time(9, 0), time(17, 0)
+MIN_DELIVERY_GAP = timedelta(minutes=20)
 
 # Allowed status changes. Anything else is refused, so e.g. a draft can't be marked
 # sent without being approved first.
@@ -117,19 +119,31 @@ def get(outreach_id: int) -> dict | None:
 
 
 def _change_status(
-    outreach_id: int, previous: str, status: str, fields: dict, require_contact: bool = False
+    outreach_id: int,
+    previous: str,
+    status: str,
+    fields: dict,
+    require_contact: bool = False,
+    expected_email: str | None = None,
 ) -> bool:
     values = {"status": status, "updated_at": _now(), **fields}
     sets = ", ".join(f"{key} = ?" for key in values)
     sql = f"UPDATE outreach SET {sets} WHERE id = ? AND status = ?"
+    args = [*values.values(), outreach_id, previous]
     if require_contact:
         sql += """ AND EXISTS (SELECT 1 FROM contacts
-                              WHERE id = outreach.contact_id AND do_not_contact = 0)"""
+                              WHERE id = outreach.contact_id AND do_not_contact = 0"""
+        if expected_email is not None:
+            sql += " AND email = ?"
+            args.append(expected_email)
+        sql += ")"
     with connect() as conn:
-        return conn.execute(sql, (*values.values(), outreach_id, previous)).rowcount > 0
+        return conn.execute(sql, args).rowcount > 0
 
 
-def set_status(outreach_id: int, status: str, **fields) -> None:
+def set_status(
+    outreach_id: int, status: str, *, reviewed_email: str | None = None, **fields
+) -> None:
     """Move an email along its path. fields may set scheduled_at, sent_at,
     gmail_message_id or gmail_thread_id."""
     allowed_fields = {"scheduled_at", "sent_at", "gmail_message_id", "gmail_thread_id"}
@@ -141,59 +155,175 @@ def set_status(outreach_id: int, status: str, **fields) -> None:
     if status not in TRANSITIONS[current["status"]]:
         raise OutreachRefused(f"can't go from {current['status']} to {status}")
     require_contact = status in ("approved", "scheduled", "sent")
+    expected_email = None
     if require_contact:
         contact = contacts.get(current["contact_id"])
+        if contact is None:
+            raise OutreachRefused("the contact no longer exists")
         if contact["do_not_contact"]:
             raise OutreachRefused(f"{contact['name']} is marked do-not-contact")
-    if not _change_status(outreach_id, current["status"], status, fields, require_contact):
-        raise OutreachRefused("the email status or contact changed")
+        if status == "approved":
+            expected_email = contact["email"] if reviewed_email is None else reviewed_email
+            fields["approved_email"] = expected_email
+        elif status == "scheduled":
+            expected_email = current["approved_email"]
+        if status in ("approved", "scheduled") and (
+            not expected_email or contact["email"] != expected_email
+        ):
+            raise OutreachRefused(
+                "the recipient address changed or is missing. Review the draft again"
+            )
+    if status == "drafted":
+        fields.update(approved_email=None, scheduled_at=None)
+    if not _change_status(
+        outreach_id, current["status"], status, fields, require_contact, expected_email
+    ):
+        raise OutreachRefused(
+            "the email status or recipient address changed. Review the draft again"
+        )
 
 
-def claim_delivery(outreach_id: int, scheduled_at: str) -> dict | None:
-    """Claim the checked schedule once and return a snapshot of the approved email."""
+def claim_delivery(
+    outreach_id: int, scheduled_at: str, cap: int, now: datetime | None = None
+) -> dict | None:
+    """Atomically reserve both the approved message and its delivery allowance."""
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = (now or datetime.now(TZ)).astimezone(TZ)
+        if not within_delivery_window(now) or datetime.fromisoformat(scheduled_at) > now:
+            return None
+        start = datetime.combine(now.date(), time.min, TZ)
+        end = start + timedelta(days=1)
+        count, last = conn.execute(
+            """SELECT COUNT(CASE WHEN attempted_at >= :start AND attempted_at < :end THEN 1 END),
+                      MAX(COALESCE(completed_at, attempted_at))
+               FROM outreach_delivery_attempts""",
+            {"start": start.timestamp(), "end": end.timestamp()},
+        ).fetchone()
+        if count >= cap or (last is not None and last > (now - MIN_DELIVERY_GAP).timestamp()):
+            return None
         row = conn.execute(
             """UPDATE outreach SET status = 'sending', updated_at = ?
                WHERE id = ? AND status = 'scheduled' AND scheduled_at = ?
+                 AND NOT EXISTS (SELECT 1 FROM outreach WHERE status = 'sending')
                  AND EXISTS (
                     SELECT 1 FROM contacts WHERE id = outreach.contact_id
-                    AND do_not_contact = 0 AND email IS NOT NULL AND email != ''
+                    AND do_not_contact = 0 AND email = outreach.approved_email AND email != ''
                  )
-               RETURNING contact_id, subject, body,
-                         (SELECT email FROM contacts WHERE id = outreach.contact_id) AS email""",
-            (_now(), outreach_id, scheduled_at),
+               RETURNING contact_id, subject, body, approved_email AS email""",
+            (now.isoformat(), outreach_id, scheduled_at),
         ).fetchone()
-    return dict(row) if row else None
+        if row is None:
+            return None
+        attempt = conn.execute(
+            """INSERT INTO outreach_delivery_attempts (outreach_id, recipient, attempted_at)
+               VALUES (?, ?, ?) RETURNING id""",
+            (outreach_id, row["email"], now.timestamp()),
+        ).fetchone()[0]
+    return {**dict(row), "attempt_id": attempt, "started_at": now}
+
+
+def within_delivery_window(now: datetime) -> bool:
+    return now.weekday() < 5 and WINDOW_START <= now.time() < WINDOW_END
+
+
+def start_dispatch(outreach_id: int, attempt_id: int, now: datetime | None = None) -> bool:
+    """Recheck approval and record the actual dispatch time after provider preparation."""
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = (now or datetime.now(TZ)).astimezone(TZ)
+        if not within_delivery_window(now):
+            return False
+        cur = conn.execute(
+            """UPDATE outreach_delivery_attempts AS a SET attempted_at = ?
+               WHERE a.id = ? AND a.outreach_id = ? AND a.completed_at IS NULL
+                 AND a.id = (SELECT MAX(id) FROM outreach_delivery_attempts WHERE outreach_id = ?)
+                 AND EXISTS (SELECT 1 FROM outreach o JOIN contacts c ON c.id = o.contact_id
+                             WHERE o.id = a.outreach_id AND o.status = 'sending'
+                               AND c.do_not_contact = 0 AND c.email = o.approved_email
+                               AND a.recipient = o.approved_email)""",
+            (now.timestamp(), attempt_id, outreach_id, outreach_id),
+        )
+        return cur.rowcount == 1
 
 
 def finish_delivery(
-    outreach_id: int, status: str, *, message_id: str | None = None, thread_id: str | None = None
+    outreach_id: int,
+    attempt_id: int,
+    status: str,
+    *,
+    now: datetime | None = None,
+    message_id: str | None = None,
+    thread_id: str | None = None,
 ) -> None:
     """Resolve a claimed send. Reschedule only when the provider call was never attempted."""
-    if status not in ("sent", "scheduled", "delivery_review", "stopped"):
+    if status not in ("sent", "scheduled", "delivery_review", "stopped", "drafted"):
         raise ValueError(f"invalid delivery outcome: {status}")
-    fields = (
-        {"sent_at": _now(), "gmail_message_id": message_id, "gmail_thread_id": thread_id}
-        if status == "sent"
-        else {}
-    )
-    if _change_status(
-        outreach_id, "sending", status, fields, require_contact=status == "scheduled"
-    ):
-        return
-    if status == "scheduled" and _change_status(outreach_id, "sending", "stopped", {}):
-        return  # The provider was never called and the contact was blocked during the attempt.
-    raise OutreachRefused("the send is no longer in progress")
+    now = now or datetime.now(TZ)
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if status == "scheduled":
+            contact = conn.execute(
+                """SELECT c.do_not_contact, c.email, o.approved_email FROM outreach o
+                   JOIN contacts c ON c.id = o.contact_id WHERE o.id = ?""",
+                (outreach_id,),
+            ).fetchone()
+            if contact is None or contact["do_not_contact"]:
+                status = "stopped"
+            elif contact["email"] != contact["approved_email"]:
+                status = "drafted"
+        fields: dict[str, str | None] = {"status": status, "updated_at": now.isoformat()}
+        if status == "sent":
+            fields.update(
+                sent_at=now.isoformat(), gmail_message_id=message_id, gmail_thread_id=thread_id
+            )
+        elif status == "drafted":
+            fields.update(scheduled_at=None, approved_email=None)
+        sets = ", ".join(f"{key} = ?" for key in fields)
+        cur = conn.execute(
+            f"""UPDATE outreach SET {sets} WHERE id = ? AND status = 'sending'
+                  AND ? = (SELECT MAX(id) FROM outreach_delivery_attempts WHERE outreach_id = ?)""",
+            (*fields.values(), outreach_id, attempt_id, outreach_id),
+        )
+        if not cur.rowcount:
+            raise OutreachRefused("the send is no longer in progress")
+        if status in ("sent", "delivery_review"):
+            conn.execute(
+                "UPDATE outreach_delivery_attempts SET completed_at = ? WHERE id = ?",
+                (now.timestamp(), attempt_id),
+            )
+        else:
+            conn.execute("DELETE FROM outreach_delivery_attempts WHERE id = ?", (attempt_id,))
 
 
 def resolve_delivery(outreach_id: int, previous: str, return_to_draft: bool) -> None:
     """Close a reviewed send or return it to the draft queue for fresh approval."""
     if previous not in ("sending", "delivery_review"):
         raise OutreachRefused("only an unresolved send can be reviewed")
-    status = "drafted" if return_to_draft else "stopped"
-    fields = {"scheduled_at": None} if return_to_draft else {}
-    if not _change_status(outreach_id, previous, status, fields, require_contact=return_to_draft):
-        raise OutreachRefused("the send status or contact changed")
+    now = _now()
+    with connect() as conn:
+        if return_to_draft:
+            cur = conn.execute(
+                """UPDATE outreach SET status = 'drafted', scheduled_at = NULL, approved_email = NULL,
+                   updated_at = ? WHERE id = ? AND status = ?
+                   AND EXISTS (SELECT 1 FROM contacts WHERE id = outreach.contact_id AND do_not_contact = 0)""",
+                (now, outreach_id, previous),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE outreach SET status = 'stopped', updated_at = ? WHERE id = ? AND status = ?",
+                (now, outreach_id, previous),
+            )
+        if not cur.rowcount:
+            raise OutreachRefused("the send status or contact changed")
+        if previous == "sending":
+            # No completion was recorded, so preserve the cooldown from the time of review.
+            conn.execute(
+                """UPDATE outreach_delivery_attempts SET completed_at = ?
+                   WHERE id = (SELECT MAX(id) FROM outreach_delivery_attempts WHERE outreach_id = ?)
+                     AND completed_at IS NULL""",
+                (datetime.fromisoformat(now).timestamp(), outreach_id),
+            )
 
 
 def edit_draft(outreach_id: int, subject: str | None = None, body: str | None = None) -> None:

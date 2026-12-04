@@ -81,13 +81,20 @@ Nothing is pushed.
 | Email lookup | Hunter finder and verifier; addresses that verify invalid are dropped; works without the career package | "Find the email for Dana Lee at gene.com", or the button on the Contacts page |
 | Your own contacts | Add people yourself (no evidence needed) | "Add Professor Kim, kim@berkeley.edu", or the Contacts page form |
 | Email drafts | Sonnet writes 90–140 words from stored facts. A code check rejects invented facts, placeholders, a missing name or the wrong length; one retry, otherwise rejected. 10 or more drafts go through the Batches API at half price | "Draft coffee chat emails to them", or "draft after" in a people search |
-| Approval | Edit, approve, approve all, reject, cancel. Sending can't skip approval; one active thread per person (enforced by the database); do-not-contact stops queued mail | Dashboard → Outreach |
-| Sending | Weekdays 9–5 (your time zone), 20–60 minutes apart, at most 15 a day. Dry run by default; Gmail when enabled | Automatic in the worker |
+| Approval | Approve the draft and its displayed recipient. If the recipient changes before dispatch, review the draft again. Do-not-contact stops queued mail, and the database allows one active thread per contact. | Dashboard → Outreach |
+| Sending | Weekdays 9 AM to 5 PM in your time zone, with at least 20 minutes between attempts and a default cap of 15 per day. The worker applies these limits to overdue mail after a restart. Dry run is the default. | Automatic in the worker |
 | Replies | Gmail thread checked every 10 minutes → replied or bounced; mark "had coffee chat" from a reply | Dashboard → Outreach |
 | Cover letters and essays | Opus with company research, versioned per posting. Claims about you that aren't in your resume are flagged. Essay word limits are enforced | "Write a cover letter for the Acme one", or "Write with Claude" on a posting |
 | Apply assistant | Greenhouse, Lever and Ashby forms: fills your details, uploads your resume and the latest cover letter, takes a screenshot and stops. EEO/demographic questions, checkboxes and custom questions are left for you. Workday and Handshake are refused | `python -m jarvie.career.apply_assist <posting_id>` |
 | Several resumes | Named resumes (e.g. swe, mle, qr), each with a text copy, a PDF and the fields it's for. Each posting uses the best match by fields (title first), or the one you pick. Scoring sees all of them and records which it judged against; cover letters, the claim check and the apply assistant's upload use the posting's resume; emails use the one you name, a linked posting's, or the default; "match each person" (`auto`) picks per contact from their role and team. Quant roles are tagged as field `quant` | Posting page → Resume, or "use my QR resume for the Citadel one" |
 | Cost control | Per-job budget (`CAREER_JOB_BUDGET_USD`, default $3), daily budget (`JARVIE_DAILY_BUDGET_USD`, default $10), cost logged per job | Dashboard → Jobs |
+
+If a background job was interrupted, check for partial results before confirming **Review and retry**
+on the Jobs page. This starts a new attempt with the original parameters.
+
+After upgrading from a version that did not record the approved address, review any returned drafts
+in Outreach and approve them again. If the worker stopped during a send, check delivery and resolve
+the interrupted send in Outreach before the worker dispatches more mail.
 
 ## 3. Test results
 

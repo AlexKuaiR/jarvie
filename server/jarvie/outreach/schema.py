@@ -1,3 +1,6 @@
+from datetime import datetime
+from sqlite3 import Connection
+
 from ..storage import connect_with
 
 OUTREACH_SCHEMA = """
@@ -42,6 +45,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS outreach_one_active_delivery_per_contact
     ON outreach(contact_id) WHERE status IN
         ('drafted', 'approved', 'scheduled', 'sending', 'delivery_review', 'sent');
 DROP INDEX IF EXISTS outreach_one_active_per_contact;
+CREATE TABLE IF NOT EXISTS outreach_delivery_attempts (
+    id INTEGER PRIMARY KEY,
+    outreach_id INTEGER NOT NULL REFERENCES outreach(id),
+    recipient TEXT,
+    attempted_at REAL NOT NULL,
+    completed_at REAL
+);
 -- Every version of a draft: the first one, each rewrite with Jarvie, your own edits.
 CREATE TABLE IF NOT EXISTS outreach_revisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -61,6 +71,7 @@ ADDED_COLUMNS = {
     "outreach": {
         "summary": "TEXT",  # JSON EmailSummary: the plan the current draft was written from
         "resume": "TEXT",  # the resume choice it was drafted with ("auto", a name, or NULL)
+        "approved_email": "TEXT",
     }
 }
 
@@ -69,7 +80,34 @@ def connect():
     conn = connect_with(OUTREACH_SCHEMA)
     for table, cols in ADDED_COLUMNS.items():
         have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
-        for col, sql_type in cols.items():
-            if col not in have:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}")
+        if cols.keys() <= have:
+            continue
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            for col in cols.keys() - have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {cols[col]}")
+            if "approved_email" not in have:
+                _migrate_delivery(conn)
     return conn
+
+
+def _migrate_delivery(conn: Connection) -> None:
+    # A legacy approval cannot prove which address the user approved.
+    conn.execute("""UPDATE outreach SET status = 'drafted', scheduled_at = NULL
+                    WHERE status IN ('approved', 'scheduled')""")
+    # Existing sends still count toward the cap, but their recipients were never recorded.
+    rows = conn.execute(
+        """SELECT id, COALESCE(sent_at, updated_at, scheduled_at) AS attempted_at FROM outreach
+           WHERE sent_at IS NOT NULL OR status IN
+               ('sent', 'replied', 'bounced', 'sending', 'delivery_review')"""
+    ).fetchall()
+    for row in rows:
+        try:
+            attempted_at = datetime.fromisoformat(row["attempted_at"]).timestamp()
+        except (ValueError, TypeError):
+            continue
+        conn.execute(
+            "INSERT INTO outreach_delivery_attempts (outreach_id, attempted_at) VALUES (?, ?)",
+            (row["id"], attempted_at),
+        )

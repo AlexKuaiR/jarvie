@@ -98,11 +98,19 @@ def add_routes(app: FastAPI) -> None:
 
     @app.post("/outreach/{outreach_id}/status")
     async def set_status(outreach_id: int, request: Request):
-        status = str((await request.form()).get("status", ""))
+        form = await request.form()
+        status = str(form.get("status", ""))
+        recipient = form.get("recipient")
+        if status == "approved" and (not isinstance(recipient, str) or not recipient):
+            return back("/outreach", "Reload the draft and review its recipient before approving")
         try:
             if status not in ("approved", "stopped"):
                 return back("/outreach", "Choose approve or cancel")
-            messages.set_status(outreach_id, status)
+            messages.set_status(
+                outreach_id,
+                status,
+                reviewed_email=recipient if isinstance(recipient, str) else None,
+            )
         except messages.OutreachRefused as e:
             return back("/outreach", str(e))
         if status == "approved":
@@ -154,17 +162,25 @@ def add_routes(app: FastAPI) -> None:
         return back(str(form.get("next") or "/outreach"))
 
     @app.post("/outreach/approve-all")
-    def approve_all():
+    async def approve_all(request: Request):
+        form = await request.form()
         approved = False
-        for m in messages.queue("drafted"):
+        refused = False
+        for draft in messages.queue("drafted"):
+            recipient = form.get(f"recipient-{draft['id']}")
+            if not isinstance(recipient, str):
+                continue
             try:
-                messages.set_status(m["id"], "approved")
+                messages.set_status(draft["id"], "approved", reviewed_email=recipient)
             except messages.OutreachRefused:
-                continue  # e.g. marked do-not-contact since it was drafted
+                refused = True
+                continue
             approved = True
         if approved:
             ensure_worker()
-        return back("/outreach")
+        return back(
+            "/outreach", "Review drafts that changed before approving again" if refused else None
+        )
 
     @app.post("/outreach/{outreach_id}/coffee")
     def coffee(outreach_id: int):

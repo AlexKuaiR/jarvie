@@ -15,17 +15,19 @@ import base64
 import json
 import os
 import random
-from datetime import datetime, time, timedelta
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
 from email.mime.text import MIMEText
 from typing import Protocol
 
+from google_auth_httplib2 import AuthorizedHttp
 from loguru import logger
 
 from .. import config
 from ..config import TZ
-from . import contacts, messages
+from . import messages
+from .messages import WINDOW_END, WINDOW_START
 
-WINDOW_START, WINDOW_END = time(9, 0), time(17, 0)  # your local time zone (config.TZ)
 GMAIL_SCOPES = [
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/gmail.readonly",  # to notice replies and bounces
@@ -46,6 +48,19 @@ class Mailer(Protocol):
 
 class SendNotAttempted(Exception):
     """Failure before any operation that could deliver the message."""
+
+
+class _GmailSendTransport:
+    def __init__(self, http, send_uri: str, verify: Callable[[], None]):
+        self.http = http
+        self.send_uri = send_uri
+        self.verify = verify
+
+    def request(self, uri, method="GET", **kwargs):
+        # OAuth also uses this transport. Validate only the Gmail send, after auth.
+        if uri == self.send_uri and method == "POST":
+            self.verify()
+        return self.http.request(uri, method, **kwargs)
 
 
 class DryRunMailer:
@@ -109,7 +124,15 @@ class GmailMailer:
             self._me = self.service().users().getProfile(userId="me").execute()["emailAddress"]
         return self._me
 
-    def send(self, to, subject, body):
+    def send(
+        self,
+        to,
+        subject,
+        body,
+        *,
+        dispatch_day: date | None = None,
+        check: Callable[[], None] | None = None,
+    ):
         try:
             msg = MIMEText(body)
             msg["To"], msg["Subject"] = to, subject
@@ -117,7 +140,23 @@ class GmailMailer:
             request = self.service().users().messages().send(userId="me", body={"raw": raw})
         except Exception as exc:
             raise SendNotAttempted("could not prepare the Gmail send") from exc
-        sent = request.execute()
+
+        def verify_dispatch():
+            if check is not None:
+                check()
+            now = datetime.now(TZ)
+            if not messages.within_delivery_window(now) or (
+                dispatch_day is not None and now.date() != dispatch_day
+            ):
+                raise SendNotAttempted("the delivery window changed while preparing the Gmail send")
+
+        http = request.http
+        if isinstance(http, AuthorizedHttp):
+            transport = _GmailSendTransport(http.http, request.uri, verify_dispatch)
+            sent = request.execute(http=AuthorizedHttp(http.credentials, http=transport))
+        else:
+            verify_dispatch()
+            sent = request.execute()
         return sent["id"], sent["threadId"]
 
     def thread_state(self, thread_id):
@@ -171,7 +210,10 @@ def _next_slot(t: datetime) -> datetime:
 
 def schedule_approved(now: datetime | None = None, rng: random.Random | None = None) -> list[int]:
     """Give every approved email a send time. Returns the ids scheduled."""
-    now = now or datetime.now(TZ)
+    cap = daily_cap()
+    if cap <= 0:
+        return []
+    now = (now or datetime.now(TZ)).astimezone(TZ)
     rng = rng or random.Random()
     taken = [
         datetime.fromisoformat(m["scheduled_at"])
@@ -188,9 +230,12 @@ def schedule_approved(now: datetime | None = None, rng: random.Random | None = N
         t = _next_slot(
             cursor + timedelta(minutes=rng.randint(20, 60)) if taken or scheduled else cursor
         )
-        while per_day.get(t.date(), 0) >= daily_cap():
+        while per_day.get(t.date(), 0) >= cap:
             t = _next_slot(datetime.combine(t.date() + timedelta(days=1), WINDOW_START, TZ))
-        messages.set_status(m["id"], "scheduled", scheduled_at=t.isoformat())
+        try:
+            messages.set_status(m["id"], "scheduled", scheduled_at=t.isoformat())
+        except messages.OutreachRefused:
+            continue  # The draft or contact changed since this tick read it.
         per_day[t.date()] = per_day.get(t.date(), 0) + 1
         cursor = t
         scheduled.append(m["id"])
@@ -198,34 +243,46 @@ def schedule_approved(now: datetime | None = None, rng: random.Random | None = N
 
 
 def send_due(mailer: Mailer, now: datetime | None = None) -> list[int]:
-    """Send every scheduled email whose time has come. Returns the ids sent."""
-    now = now or datetime.now(TZ)
-    sent = []
+    """Send at most one due email if the current delivery window and allowance permit."""
+    cap = daily_cap()
+    when = (now or datetime.now(TZ)).astimezone(TZ)
+    if cap <= 0 or not messages.within_delivery_window(when):
+        return []
     for m in messages.queue("scheduled"):
-        if datetime.fromisoformat(m["scheduled_at"]) > now:
+        if datetime.fromisoformat(m["scheduled_at"]) > when:
             continue
-        delivery = messages.claim_delivery(m["id"], m["scheduled_at"])
+        delivery = messages.claim_delivery(m["id"], m["scheduled_at"], cap, now)
         if delivery is None:
             continue
-        if contacts.get(delivery["contact_id"])["do_not_contact"]:
-            messages.finish_delivery(m["id"], "stopped")
-            continue
+        claim = (m["id"], delivery["attempt_id"])
+
+        def check():
+            if not messages.start_dispatch(*claim, now=now):
+                raise SendNotAttempted("the delivery window, approval, or contact changed")
+
         try:
-            message_id, thread_id = mailer.send(
-                delivery["email"], delivery["subject"], delivery["body"]
-            )
+            payload = (delivery["email"], delivery["subject"], delivery["body"])
+            if isinstance(mailer, GmailMailer):
+                message_id, thread_id = mailer.send(
+                    *payload, dispatch_day=delivery["started_at"].date(), check=check
+                )
+            else:
+                check()
+                message_id, thread_id = mailer.send(*payload)
         except SendNotAttempted as exc:
-            messages.finish_delivery(m["id"], "scheduled")
+            messages.finish_delivery(*claim, "scheduled", now=now)
             logger.warning("outreach {} send not attempted: {}", m["id"], exc)
             continue
         except Exception:
-            messages.finish_delivery(m["id"], "delivery_review")
+            messages.finish_delivery(*claim, "delivery_review", now=now)
             logger.warning("outreach {} delivery outcome is unknown", m["id"])
-            continue
-        messages.finish_delivery(m["id"], "sent", message_id=message_id, thread_id=thread_id)
+            return []
+        messages.finish_delivery(
+            *claim, "sent", now=now, message_id=message_id, thread_id=thread_id
+        )
         logger.info("outreach {} sent{}", m["id"], " (dry run)" if mailer.dry_run else "")
-        sent.append(m["id"])
-    return sent
+        return [m["id"]]
+    return []
 
 
 def check_replies(mailer: Mailer) -> dict[int, str]:

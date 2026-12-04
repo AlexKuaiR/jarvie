@@ -101,11 +101,19 @@ def get(contact_id: int) -> dict | None:
 
 def set_email(contact_id: int, email: str, email_source: str, email_verified: str | None) -> bool:
     """Record an address found later, e.g. by the email finder for an existing contact."""
+    email = email.strip().lower()
     try:
         with connect() as conn:
             cur = conn.execute(
                 "UPDATE contacts SET email = ?, email_source = ?, email_verified = ? WHERE id = ?",
-                (email.strip().lower(), email_source, email_verified, contact_id),
+                (email, email_source, email_verified, contact_id),
+            )
+            conn.execute(
+                """UPDATE outreach SET status = 'drafted', scheduled_at = NULL,
+                   approved_email = NULL, updated_at = ?
+                   WHERE contact_id = ? AND status IN ('approved', 'scheduled')
+                   AND approved_email IS NOT ?""",
+                (_now(), contact_id, email),
             )
             return cur.rowcount > 0
     except sqlite3.IntegrityError as e:

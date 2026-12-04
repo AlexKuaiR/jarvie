@@ -2,12 +2,16 @@
 
 import json
 import random
-from datetime import datetime
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock
 
 import pytest
 from agent_fakes import FakeWriter, message, mock_anthropic
 from career_fakes import call
 from fastapi.testclient import TestClient
+from google_auth_httplib2 import AuthorizedHttp
+from googleapiclient.http import HttpRequest
+from httplib2 import Response
 
 from jarvie import jobs, worker
 from jarvie.config import TZ
@@ -283,8 +287,8 @@ def test_dry_run_send_and_stop_rules(tmp_path):
     sender.schedule_approved(now=at("2026-10-28T10:00"), rng=random.Random(1))
     contacts.mark_do_not_contact(messages.get(third)["contact_id"])  # stops it while scheduled
     mailer = sender.DryRunMailer(tmp_path / "outbox.jsonl")
-    sent = sender.send_due(mailer, now=at("2026-10-28T23:00"))
-    assert sent == [first, second]
+    assert sender.send_due(mailer, now=at("2026-10-28T11:00")) == [first]
+    assert sender.send_due(mailer, now=at("2026-10-28T11:20")) == [second]
     assert messages.get(first)["gmail_message_id"].startswith("dryrun-")
     assert messages.get(third)["status"] == "stopped"
     lines = [json.loads(x) for x in (tmp_path / "outbox.jsonl").read_text().splitlines()]
@@ -317,14 +321,217 @@ class FakeGmail:
         return self.states.get(thread_id)
 
 
+def test_recipient_change_after_approval_requires_a_new_review():
+    cid = dana()
+    oid = messages.add_draft(cid, "Reviewed subject", good_body())
+    messages.set_status(oid, "approved")
+    now = at("2026-10-28T10:00")
+    assert sender.schedule_approved(now=now) == [oid]
+
+    contacts.set_email(cid, "different@example.invalid", "user", None)
+    mailer = FakeGmail()
+    assert sender.send_due(mailer, now=now) == []
+    assert mailer.sent == []
+    saved = messages.get(oid)
+    assert saved is not None and saved["status"] == "drafted"
+
+
+@pytest.mark.parametrize("block_contact, expected", [(True, "stopped"), (False, "drafted")])
+def test_gmail_rechecks_contact_after_preparing_the_request(monkeypatch, block_contact, expected):
+    cid = dana()
+    oid = messages.add_draft(cid, "Reviewed subject", good_body())
+    messages.set_status(oid, "approved")
+    now = at("2026-10-28T10:00")
+    assert sender.schedule_approved(now=now) == [oid]
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    request = MagicMock()
+    request.execute.return_value = {"id": "fake", "threadId": "fake-thread"}
+    service = MagicMock()
+    service.users.return_value.messages.return_value.send.return_value = request
+
+    def prepare_service():
+        if block_contact:
+            contacts.mark_do_not_contact(cid)
+        else:
+            contacts.set_email(cid, "changed@example.invalid", "user", None)
+        return service
+
+    mailer = sender.GmailMailer()
+    monkeypatch.setattr(sender, "datetime", FixedClock)
+    monkeypatch.setattr(mailer, "service", prepare_service)
+    assert sender.send_due(mailer, now=now) == []
+    request.execute.assert_not_called()
+    saved = messages.get(oid)
+    assert saved is not None and saved["status"] == expected
+
+
+@pytest.mark.parametrize("change", ["hours", "contact", "auth_retry", "none"])
+def test_gmail_checks_after_credentials_prepare_the_http_request(monkeypatch, change):
+    cid = dana()
+    oid = messages.add_draft(cid, "Reviewed subject", good_body())
+    messages.set_status(oid, "approved")
+    now = at("2026-10-28T16:59")
+    assert sender.schedule_approved(now=now) == [oid]
+    current = now
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return current
+
+    def prepare_credentials(*_):
+        nonlocal current
+        if change == "hours":
+            current += timedelta(minutes=2)
+        elif change == "contact":
+            contacts.mark_do_not_contact(cid)
+
+    credentials = MagicMock()
+    credentials.before_request.side_effect = prepare_credentials
+    transport = MagicMock()
+    transport.request.return_value = Response({"status": "200"}), b"{}"
+    if change == "auth_retry":
+        transport.request.return_value = Response({"status": "401"}), b"{}"
+        credentials.refresh.side_effect = lambda *_: contacts.mark_do_not_contact(cid)
+    request = HttpRequest(
+        AuthorizedHttp(credentials, http=transport),
+        lambda *_: {"id": "fake", "threadId": "fake-thread"},
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        method="POST",
+        body="{}",
+    )
+    service = MagicMock()
+    service.users.return_value.messages.return_value.send.return_value = request
+    mailer = sender.GmailMailer()
+    monkeypatch.setattr(mailer, "service", lambda: service)
+    monkeypatch.setattr(sender, "datetime", FixedClock)
+
+    assert sender.send_due(mailer, now=now) == ([oid] if change == "none" else [])
+    assert transport.request.call_count == (1 if change in ("auth_retry", "none") else 0)
+    saved = messages.get(oid)
+    expected = {"hours": "scheduled", "contact": "stopped", "auth_retry": "stopped", "none": "sent"}
+    assert saved is not None and saved["status"] == expected[change]
+
+
+def test_dashboard_rejects_a_stale_reviewed_recipient():
+    cid = dana()
+    oid = messages.add_draft(cid, "Reviewed subject", good_body())
+    route = f"/outreach/{oid}/status"
+    web = TestClient(create_app())
+    contacts.set_email(cid, "different@example.invalid", "user", None)
+    response = web.post(route, data={"status": "approved", "recipient": "dana@acme.bio"})
+    assert "address changed" in response.text
+    saved = messages.get(oid)
+    assert saved is not None and saved["status"] == "drafted"
+
+
+def test_bulk_approval_only_uses_recipients_shown_on_the_page():
+    first_contact = dana()
+    first = messages.add_draft(first_contact, "First", good_body())
+    second = messages.add_draft(dana(email="bo@acme.bio"), "Second", good_body())
+    web = TestClient(create_app())
+    page = web.get("/outreach").text
+    assert f'name="recipient-{first}" value="dana@acme.bio"' in page
+    assert f'name="recipient-{second}" value="bo@acme.bio"' in page
+
+    third = messages.add_draft(dana(email="new@acme.bio"), "New draft", good_body())
+    contacts.set_email(first_contact, "changed@example.invalid", "user", None)
+    response = web.post(
+        "/outreach/approve-all",
+        data={f"recipient-{first}": "dana@acme.bio", f"recipient-{second}": "bo@acme.bio"},
+    )
+    assert "Review drafts that changed" in response.text
+    assert [(m["id"], m["approved_email"]) for m in messages.queue("approved")] == [
+        (second, "bo@acme.bio")
+    ]
+    assert [m["id"] for m in messages.queue("drafted")] == [first, third]
+
+
+def test_backlog_dispatch_respects_weekends_spacing_and_actual_daily_cap(monkeypatch):
+    monkeypatch.setenv("CAREER_DAILY_SEND_CAP", "2")
+    first, second, third = approved(3)
+    sender.schedule_approved(now=at("2026-10-28T10:00"), rng=random.Random(0))
+    mailer = FakeGmail()
+
+    assert sender.send_due(mailer, now=at("2026-10-31T23:00")) == []  # Saturday
+    now = at("2026-11-02T09:00")  # Monday
+    assert sender.send_due(mailer, now=now) == [first]
+    assert sender.send_due(mailer, now=now + timedelta(minutes=19)) == []
+    assert sender.send_due(mailer, now=now + timedelta(minutes=20)) == [second]
+    assert sender.send_due(mailer, now=now + timedelta(hours=4)) == []
+    assert sender.send_due(mailer, now=now + timedelta(days=1)) == [third]
+
+
+def test_zero_cap_pauses_scheduling_and_dispatch(monkeypatch):
+    [scheduled] = approved(1)
+    now = at("2026-10-28T10:00")
+    assert sender.schedule_approved(now=now) == [scheduled]
+    pending = messages.add_draft(dana(email="pending@acme.bio"), "Pending", good_body())
+    messages.set_status(pending, "approved")
+
+    monkeypatch.setenv("CAREER_DAILY_SEND_CAP", "0")
+    assert sender.schedule_approved(now=now) == []
+    assert sender.send_due(FakeGmail(), now=now) == []
+    assert [row["id"] for row in messages.queue("approved")] == [pending]
+    assert [row["id"] for row in messages.queue("scheduled")] == [scheduled]
+
+
+def test_legacy_approvals_return_to_draft_and_prior_sends_count(monkeypatch):
+    first, pending = approved(2)
+    now = at("2026-10-28T10:00").replace(microsecond=950_000)
+    with messages.connect() as conn:
+        conn.execute("ALTER TABLE outreach DROP COLUMN approved_email")
+        conn.execute(
+            "UPDATE outreach SET status = 'sent', sent_at = ? WHERE id = ?",
+            (now.isoformat(), first),
+        )
+        conn.execute("UPDATE outreach SET status = 'scheduled' WHERE id = ?", (pending,))
+
+    saved = messages.get(pending)
+    assert saved is not None and saved["status"] == "drafted" and saved["approved_email"] is None
+    assert saved["scheduled_at"] is None
+    messages.set_status(pending, "approved")
+    mailer = FakeGmail()
+    early = now + timedelta(minutes=20, microseconds=-850_000)
+    monkeypatch.setenv("CAREER_DAILY_SEND_CAP", "2")
+    assert sender.schedule_approved(now=early) == [pending]
+    assert sender.send_due(mailer, now=early) == []
+    monkeypatch.setenv("CAREER_DAILY_SEND_CAP", "1")
+    assert sender.send_due(mailer, now=now + timedelta(hours=1)) == []
+    assert sender.send_due(mailer, now=now + timedelta(days=1)) == [pending]
+
+
 def test_replies_and_bounces_are_recorded_and_failures_retry():
     a, b = approved(2)
     sender.schedule_approved(now=at("2026-10-28T10:00"))
-    assert sender.send_due(FakeGmail(fail=True), now=at("2026-10-28T23:00")) == []
+    assert sender.send_due(FakeGmail(fail=True), now=at("2026-10-28T11:00")) == []
     assert messages.get(a)["status"] == "scheduled"  # retried next tick
     gmail = FakeGmail(states={"t1": "replied", "t2": "bounced"})
-    sender.send_due(gmail, now=at("2026-10-28T23:00"))
+    assert sender.send_due(gmail, now=at("2026-10-28T11:00")) == [a]
+    assert sender.send_due(gmail, now=at("2026-10-28T11:20")) == [b]
     assert sender.check_replies(gmail) == {a: "replied", b: "bounced"}
+
+
+def test_pre_dispatch_failure_does_not_block_other_due_messages():
+    first, second = approved(2)
+    sender.schedule_approved(now=at("2026-10-28T10:00"))
+
+    class SelectiveMailer(FakeGmail):
+        def send(self, to, subject, body):
+            if to == "p0@acme.bio":
+                raise sender.SendNotAttempted("invalid message preparation")
+            return super().send(to, subject, body)
+
+    mailer = SelectiveMailer()
+    assert sender.send_due(mailer, now=at("2026-10-28T11:00")) == [second]
+    saved = messages.get(first)
+    assert saved is not None and saved["status"] == "scheduled"
+    assert mailer.sent == ["p1@acme.bio"]
 
 
 def test_unknown_send_outcome_waits_for_review():
@@ -342,6 +549,29 @@ def test_unknown_send_outcome_waits_for_review():
     assert saved is not None and saved["status"] == "delivery_review"
     assert sender.send_due(gmail, now=at("2026-10-28T10:00")) == []
     assert len(gmail.sent) == 1
+
+
+@pytest.mark.parametrize("next_day", [False, True])
+def test_confirmed_interrupted_attempt_preserves_the_delivery_gap(monkeypatch, next_day):
+    first, second = approved(2)
+    start = at("2026-10-28T10:00")
+    sender.schedule_approved(now=start)
+
+    class InterruptedMailer(FakeGmail):
+        def send(self, to, subject, body):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        sender.send_due(InterruptedMailer(), now=start)
+
+    reviewed_at = start + (timedelta(days=1) if next_day else timedelta(hours=2))
+    monkeypatch.setattr(messages, "_now", lambda: reviewed_at.isoformat())
+    messages.resolve_delivery(first, "sending", return_to_draft=False)
+    if next_day:
+        monkeypatch.setenv("CAREER_DAILY_SEND_CAP", "1")
+    mailer = FakeGmail()
+    assert sender.send_due(mailer, now=reviewed_at) == []
+    assert sender.send_due(mailer, now=reviewed_at + timedelta(minutes=20)) == [second]
 
 
 def test_in_progress_delivery_cannot_be_sent_twice_or_replaced():
@@ -466,7 +696,7 @@ def test_outreach_page_edit_approve_reject(monkeypatch):
     web.post(f"/outreach/{a}/save", data={"subject": "Edited", "body": good_body()})
     assert messages.get(a)["subject"] == "Edited"
     web.post(f"/outreach/{b}/status", data={"status": "stopped"})
-    web.post("/outreach/approve-all")
+    web.post("/outreach/approve-all", data={f"recipient-{a}": "dana@acme.bio"})
     assert (messages.get(a)["status"], messages.get(b)["status"]) == ("approved", "stopped")
     r = web.post(f"/outreach/{a}/status", data={"status": "sent"})
     assert "Choose approve or cancel" in r.text  # refused: only the sender sends
@@ -482,7 +712,7 @@ def test_dashboard_approval_wakes_worker_after_commit(monkeypatch):
 
     monkeypatch.setattr("jarvie.outreach.web.ensure_worker", ensure_worker)
     web = TestClient(create_app())
-    web.post(f"/outreach/{first}/status", data={"status": "approved"})
-    web.post("/outreach/approve-all")
+    web.post(f"/outreach/{first}/status", data={"status": "approved", "recipient": "dana@acme.bio"})
+    web.post("/outreach/approve-all", data={f"recipient-{second}": "bo@acme.bio"})
     web.post("/outreach/approve-all")  # No remaining drafts to approve.
     assert seen == [[first], [first, second]]
