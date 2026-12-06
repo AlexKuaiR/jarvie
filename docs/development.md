@@ -19,6 +19,22 @@ The commit hooks check Ruff lint and formatting, staged secrets, and file hygien
 The push hook runs pytest. Run Pyright separately with the command in AGENTS.md. The
 existing type errors make it unsuitable as a blocking hook.
 
+## Live API key checks
+
+From the repository root, run the checks in your own terminal with your local keys:
+
+```sh
+JARVIE_LIVE_KEYS=1 uv run --project server --locked --no-sync --env-file server/.env \
+  pytest server/tests/test_live_keys.py -q -ra
+```
+
+If the keys are already exported in your shell, omit `--env-file server/.env`. The
+tests skip missing keys and report HTTP status codes without showing response bodies.
+A 403 means the key lacks access to that endpoint. For example, a Deepgram key with
+limited scopes may work for transcription and lack access to project metadata.
+The checks use read-only endpoints. They cover API access and leave voice inference,
+Google OAuth, and mail delivery for separate tests.
+
 ## Serena
 
 With Docker Desktop running and the `ai-dev-setup` checkout available:
