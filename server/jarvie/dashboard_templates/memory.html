@@ -7,19 +7,17 @@
 <p class="muted">revision {{ memory.revision }} · scope {{ memory.scope }}{% if memory.key %} · key {{ memory.key }}{% endif %} · updated {{ memory.updated_at.strftime("%Y-%m-%d %H:%M") }} UTC</p>
 {# Always collapsed: the draft may come from a tab where this memory was sensitive. #}
 {% if unsaved is not none %}<details class="card"><summary>Your unsaved text: click to show</summary><pre>{{ unsaved }}</pre></details>{% endif %}
-<form method="post" action="/memory/{{ memory.id }}/sensitive">
-  <input type="hidden" name="revision" value="{{ memory.revision }}">
-  <input type="hidden" name="sensitive" value="{{ 'false' if memory.sensitive else 'true' }}">
-  <button>{{ 'Unmark sensitive' if memory.sensitive else 'Mark sensitive' }}</button>
-</form>
-
-{% if memory.sensitive %}<details><summary>Sensitive memory: click to show</summary>{% endif %}
+{% if note %}<div class="flash">{{ note }}</div>{% endif %}
 <form method="post" action="/memory/{{ memory.id }}/edit">
-  <input type="hidden" name="revision" value="{{ memory.revision }}">
-  <textarea name="summary" aria-label="summary" required>{{ memory.summary }}</textarea>
+  <input type="hidden" name="revision" value="{{ form_revision or memory.revision }}">
+  {% if memory.sensitive %}<details><summary>Sensitive memory: click to show</summary>{% endif %}
+  <textarea name="summary" aria-label="summary" required>{{ memory.summary if draft is none else draft }}</textarea>
+  {% if memory.sensitive %}</details>{% endif %}
   <button class="primary">Save summary</button>
+  <button formaction="/memory/{{ memory.id }}/sensitive" formnovalidate name="sensitive" value="{{ 'false' if memory.sensitive else 'true' }}">{{ 'Unmark sensitive' if memory.sensitive else 'Mark sensitive' }}</button>
 </form>
 
+{% if memory.sensitive %}<details><summary>Sensitive sources and history: click to show</summary>{% endif %}
 <h4>Sources</h4>
 {% for s in memory.sources %}
 <div class="card"><span class="muted">{{ s.origin }} · {{ s.observed_at.strftime("%Y-%m-%d %H:%M") }} UTC</span><pre>{{ s.excerpt }}</pre></div>

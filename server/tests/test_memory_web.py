@@ -21,8 +21,8 @@ def edit(client: TestClient, memory_id: int, revision: int, summary: str):
     return client.post(f"/memory/{memory_id}/edit", data=data)
 
 
-def flag(client: TestClient, memory_id: int, revision: int, value: str):
-    data = {"revision": revision, "sensitive": value}
+def flag(client: TestClient, memory_id: int, revision: int, value: str, summary: str = ""):
+    data = {"revision": revision, "sensitive": value, "summary": summary}
     return client.post(f"/memory/{memory_id}/sensitive", data=data)
 
 
@@ -66,6 +66,34 @@ def test_sensitive_flag_is_set_and_cleared(client):
     assert flag(client, memory_id, 2, "false").status_code == 303
     memory = store.get(memory_id)
     assert (memory.sensitive, memory.revision, len(memory.sources)) == (False, 3, 1)
+
+
+def test_toggle_keeps_an_unsaved_draft_without_saving_it(client):
+    memory_id = add("first")
+
+    reply = flag(client, memory_id, 1, "true", " <b>draft</b>\r\nmore ")
+
+    assert reply.status_code == 200
+    assert "Your summary edit is not saved yet." in reply.text
+    assert ">&lt;b&gt;draft&lt;/b&gt;\nmore</textarea>" in reply.text
+    assert 'name="revision" value="2"' in reply.text
+    memory = store.get(memory_id)
+    assert (memory.summary, memory.sensitive, memory.revision) == ("first", True, 2)
+    assert flag(client, memory_id, 2, "false", "first").status_code == 303
+
+
+def test_stale_toggle_keeps_the_draft_collapsed_and_changes_nothing(client):
+    memory_id = add("first")
+    store.set_sensitive(memory_id, True, expected_revision=1)
+    before = store.get(memory_id)
+
+    reply = flag(client, memory_id, 1, "false", "mine")
+
+    assert reply.status_code == 409
+    assert "Conflict" in reply.text
+    assert "click to show</summary><pre>mine</pre></details>" in reply.text
+    assert ">first</textarea>" in reply.text
+    assert store.get(memory_id) == before
 
 
 def test_write_landing_during_a_save_conflicts(client, monkeypatch):

@@ -80,6 +80,9 @@ def _detail_page(
     *,
     error: str | None = None,
     unsaved: str | None = None,
+    draft: str | None = None,
+    form_revision: int | None = None,
+    note: str | None = None,
     status_code: int = 200,
 ) -> Response:
     try:
@@ -93,10 +96,17 @@ def _detail_page(
         memory=memory,
         revisions=_revisions(memory_id),
         unsaved=unsaved,
+        draft=draft,
+        form_revision=form_revision,
+        note=note,
         error=error,
     )
     response.status_code = status_code
     return response
+
+
+def _normalized(summary: str) -> str:
+    return summary.replace("\r\n", "\n").strip()  # browsers submit CRLF line breaks
 
 
 def add_routes(app: FastAPI) -> None:
@@ -145,7 +155,7 @@ def add_routes(app: FastAPI) -> None:
     # can never leave half an edit saved.
     @app.post("/memory/{memory_id}/edit")
     def edit(request: Request, memory_id: int, revision: int = Form(), summary: str = Form("")):
-        text = summary.replace("\r\n", "\n").strip()  # browsers submit CRLF line breaks
+        text = _normalized(summary)
         try:
             memory = store.get(memory_id)
             if memory.revision != revision:
@@ -165,12 +175,31 @@ def add_routes(app: FastAPI) -> None:
 
     @app.post("/memory/{memory_id}/sensitive")
     def set_sensitive(
-        request: Request, memory_id: int, revision: int = Form(), sensitive: bool = Form()
+        request: Request,
+        memory_id: int,
+        revision: int = Form(),
+        sensitive: bool = Form(),
+        summary: str = Form(""),
     ):
+        # The draft rides along only to be shown again; it is never saved here.
+        draft = _normalized(summary)
         try:
-            store.set_sensitive(memory_id, sensitive, expected_revision=revision)
-        except store.MemoryConflict:
-            return _detail_page(request, memory_id, error=STALE, status_code=409)
+            try:
+                new_revision = store.set_sensitive(memory_id, sensitive, expected_revision=revision)
+            except store.MemoryConflict:
+                unsaved = draft if draft and draft != store.get(memory_id).summary else None
+                return _detail_page(
+                    request, memory_id, error=STALE, unsaved=unsaved, status_code=409
+                )
+            if draft and draft != store.get(memory_id).summary:
+                # The form keeps the toggle's revision, so a later write still conflicts on save.
+                return _detail_page(
+                    request,
+                    memory_id,
+                    draft=draft,
+                    form_revision=new_revision,
+                    note="Sensitivity changed. Your summary edit is not saved yet.",
+                )
         except store.MemoryError as e:
             return back("/memory", str(e))
         return back(f"/memory/{memory_id}")
