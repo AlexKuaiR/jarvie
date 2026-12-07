@@ -1,9 +1,12 @@
 """Voice tools for personal memories.
 
-The store calls are synchronous on purpose: with no await between reading the user's turns
-and marking them used, two parallel tool calls can't both save from the same words.
-Sensitive memory text never goes into a tool result, so the model can't speak it.
+Saving and correcting call the store synchronously on purpose: with no await between reading
+the user's turns and marking them used, two parallel tool calls can't both save from the same
+words. Sensitive memory text never goes into a tool result, so the model can't speak it.
 """
+
+import asyncio
+import re
 
 from pipecat.services.llm_service import FunctionCallParams
 
@@ -12,9 +15,40 @@ from .intent import mark_saved, user_turns_since_last_save
 
 DASHBOARD = "It is on the dashboard memory page. Do not say what it contains."
 
+_FILLER = set(
+    "the and that this for with but not you are was have has can please remember "
+    "actually it' its about from just also".split()
+)
+
 
 def _voice_source(turns: list[str]) -> store.Source:
     return store.Source("voice", "\n".join(turns))
+
+
+def _words(text: str) -> set[str]:
+    return {
+        w.rstrip("s")
+        for w in re.findall(r"[\w']+", text.lower())
+        if (len(w) > 2 or w.isdigit()) and w not in _FILLER
+    }
+
+
+def _excerpt(memory: store.Memory, private: set[str]) -> str:
+    """The turns behind a memory that are safe to hand to the model.
+
+    A source holds every turn since the previous save, so it can carry unrelated and
+    sensitive talk. Keep only turns about this summary that share no word with a
+    sensitive memory.
+    """
+    # shortcut: word overlap, so a reworded secret in an on-topic turn gets through and some
+    # harmless turns are dropped; use a classifier if that matters.
+    topic = _words(memory.summary)
+    return "\n".join(
+        turn
+        for s in memory.sources
+        for turn in s.excerpt.split("\n")
+        if _words(turn) & topic and not _words(turn) & private
+    )
 
 
 async def remember(params: FunctionCallParams, summary: str, kind: str, sensitive: bool):
@@ -68,12 +102,16 @@ async def recall_memory(params: FunctionCallParams, query: str):
         found = store.search(query, include_sensitive=True)
     else:
         found = store.list(include_sensitive=True, limit=10)
+    private: set[str] = set()
+    for m in store.list(include_sensitive=True):
+        if m.sensitive:
+            private |= _words(" ".join([m.summary, *(s.excerpt for s in m.sources)]))
     memories = [
         {
             "id": m.id,
             "revision": m.revision,
             "summary": m.summary,
-            "source_excerpt": "\n".join(s.excerpt for s in m.sources),
+            "source_excerpt": _excerpt(m, private),
         }
         for m in found
         if not m.sensitive
@@ -144,7 +182,8 @@ async def forget_memory(params: FunctionCallParams, id: int):
         id: The memory's id.
     """
     try:
-        erased = store.forget(id)
+        # Off the event loop: a blocked WAL checkpoint waits for seconds, which would stall audio.
+        erased = await asyncio.to_thread(store.forget, id)
     except store.MemoryError as e:
         await params.result_callback({"forgotten": False, "error": str(e)})
         return

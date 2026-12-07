@@ -1,4 +1,7 @@
+import ast
 import asyncio
+import re
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -58,8 +61,9 @@ def test_save_reopen_recall_correct_forget():
     later = greeted()  # a new session against the same database
     [found] = call(recall_memory, later, query="oat")["memories"]
     assert found["id"] == saved["id"]
-    assert found["source_excerpt"] == "I like oat milk.\nRemember that."
-    assert store.get(found["id"]).sources[0].origin == "voice"
+    assert found["source_excerpt"] == "I like oat milk."
+    [source] = store.get(found["id"]).sources
+    assert (source.origin, source.excerpt) == ("voice", "I like oat milk.\nRemember that.")
 
     say(later, "Actually it's soy milk.")
     fixed = call(
@@ -114,6 +118,18 @@ def test_sensitive_text_is_never_returned():
     assert results[-1]["memories"] == []
 
 
+def test_other_memorys_excerpt_does_not_leak_sensitive_talk():
+    context = greeted()
+    save(context, "Takes 20 units of insulin", sensitive=True)
+    say(context, "so 20 units tonight")
+    say(context, "bump it to thirty tomorrow")
+    say(context, "my insulin goes next to the oat milk")
+    say(context, "I like oat milk")
+    call(remember, context, summary="Likes oat milk", kind="preference", sensitive=False)
+    [found] = call(recall_memory, context, query="oat")["memories"]
+    assert found["source_excerpt"] == "I like oat milk"
+
+
 def test_stale_revision_changes_nothing():
     context = greeted()
     saved = save(context, "Likes tea")
@@ -139,6 +155,25 @@ def test_blocked_cleanup_is_reported_as_pending(monkeypatch):
     assert "cleanup will finish shortly" in result["tell_user"]
 
 
+def test_forget_does_not_block_the_event_loop(monkeypatch):
+    loop_ran = threading.Event()
+    monkeypatch.setattr(store, "forget", lambda memory_id: loop_ran.wait(timeout=2))
+    results = []
+
+    async def result_callback(result):
+        results.append(result)
+
+    async def tick():
+        loop_ran.set()
+
+    async def run():
+        params = SimpleNamespace(context=greeted(), result_callback=result_callback)
+        await asyncio.gather(forget_memory(params, id=1), tick())
+
+    asyncio.run(run())
+    assert results == [{"forgotten": True, "cleanup_pending": False}]
+
+
 def test_unknown_id():
     assert call(forget_memory, greeted(), id=99)["forgotten"] is False
 
@@ -146,6 +181,23 @@ def test_unknown_id():
 def test_bot_registers_tools_and_guidance():
     source = (Path(__file__).parents[1] / "bot.py").read_text()
     assert "*MEMORY_TOOLS" in source
-    for phrase in ("say the saved summary", "ask once whether", "dashboard "):
-        assert phrase in source
     assert LLMContext(messages=[], tools=MEMORY_TOOLS).tools
+    [prompt] = [
+        node.value
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.keyword) and node.arg == "system_instruction"
+    ]
+    text = "".join(
+        n.value
+        for n in ast.walk(prompt)
+        if isinstance(n, ast.Constant) and isinstance(n.value, str)
+    )
+    assert "say the saved summary in one short line" in text
+    # Every sentence about sensitivity, exactly: a new or reworded one that changes when
+    # Jarvie may ask has to be reviewed here.
+    assert [s for s in re.split(r"(?<=\.) ", text) if "sensitiv" in s] == [
+        "If what they want remembered sounds sensitive (health, finances, relationships, "
+        "credentials, location), ask once whether to mark it sensitive before saving.",
+        "Never ask about sensitivity at any other time, including the greeting.",
+        "Never speak a sensitive memory; say it is on the dashboard memory page.",
+    ]
