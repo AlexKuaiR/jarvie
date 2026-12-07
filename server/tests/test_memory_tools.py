@@ -1,0 +1,151 @@
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pipecat.processors.aggregators.llm_context import LLMContext
+
+from jarvie.memory import store
+from jarvie.memory.intent import mark_injected
+from jarvie.memory.tools import (
+    MEMORY_TOOLS,
+    correct_memory,
+    forget_memory,
+    recall_memory,
+    remember,
+)
+
+pytestmark = pytest.mark.usefixtures("temp_db")
+
+
+def call(tool, context, **kwargs):
+    results = []
+
+    async def result_callback(result):
+        results.append(result)
+
+    params = SimpleNamespace(context=context, result_callback=result_callback)
+    asyncio.run(tool(params, **kwargs))
+    assert len(results) == 1
+    return results[0]
+
+
+def say(context, text, role="user"):
+    context.add_message({"role": role, "content": text})
+
+
+def greeted():
+    context = LLMContext(messages=[])
+    greeting = {"role": "user", "content": "Please introduce yourself."}
+    context.add_message(greeting)
+    mark_injected(context, greeting)
+    return context
+
+
+def save(context, summary, sensitive=False):
+    say(context, f"remember: {summary}")
+    return call(remember, context, summary=summary, kind="preference", sensitive=sensitive)
+
+
+def test_save_reopen_recall_correct_forget():
+    context = greeted()
+    say(context, "I like oat milk.")
+    say(context, "Model text that must not be a source.", role="assistant")
+    say(context, "Remember that.")
+    saved = call(remember, context, summary="Likes oat milk", kind="preference", sensitive=False)
+    assert saved["summary"] == "Likes oat milk"
+
+    later = greeted()  # a new session against the same database
+    [found] = call(recall_memory, later, query="oat")["memories"]
+    assert found["id"] == saved["id"]
+    assert found["source_excerpt"] == "I like oat milk.\nRemember that."
+    assert store.get(found["id"]).sources[0].origin == "voice"
+
+    say(later, "Actually it's soy milk.")
+    fixed = call(
+        correct_memory,
+        later,
+        id=found["id"],
+        new_summary="Likes soy milk",
+        expected_revision=found["revision"],
+    )
+    assert fixed["corrected"] and fixed["revision"] == 2
+    [found] = call(recall_memory, later, query="soy")["memories"]
+    assert found["source_excerpt"] == "Actually it's soy milk."
+
+    assert call(forget_memory, later, id=found["id"]) == {
+        "forgotten": True,
+        "cleanup_pending": False,
+    }
+    assert call(recall_memory, later, query="soy") == {"found": False, "memories": []}
+
+
+def test_remember_needs_new_user_turns():
+    context = greeted()
+    args = {"summary": "Likes tea", "kind": "preference", "sensitive": False}
+    assert call(remember, context, **args)["saved"] is False
+    say(context, "remember I like tea")
+    assert call(remember, context, **args)["saved"] is True
+    assert call(remember, context, **args)["saved"] is False
+    assert len(store.list()) == 1
+
+
+def test_failed_save_keeps_the_turns():
+    context = greeted()
+    say(context, "remember I like tea")
+    assert not call(remember, context, summary="Likes tea", kind="wish", sensitive=False)["saved"]
+    assert call(remember, context, summary="Likes tea", kind="fact", sensitive=False)["saved"]
+
+
+def test_sensitive_text_is_never_returned():
+    context = greeted()
+    saved = save(context, "Takes insulin daily", sensitive=True)
+    say(context, "change it to twice daily")
+    fixed = call(
+        correct_memory,
+        context,
+        id=saved["id"],
+        new_summary="Takes insulin twice daily",
+        expected_revision=1,
+    )
+    results = [saved, fixed] + [call(recall_memory, context, query=q) for q in ("insulin", "")]
+    assert "insulin" not in str(results).lower()
+    assert "dashboard memory page" in results[-1]["sensitive_match"]
+    assert results[-1]["memories"] == []
+
+
+def test_stale_revision_changes_nothing():
+    context = greeted()
+    saved = save(context, "Likes tea")
+    say(context, "no, coffee")
+    result = call(
+        correct_memory, context, id=saved["id"], new_summary="Likes coffee", expected_revision=7
+    )
+    assert result["conflict"] and not result["corrected"]
+    memory = store.get(saved["id"])
+    assert (memory.summary, memory.revision) == ("Likes tea", 1)
+
+
+def test_ambiguous_query_returns_all_candidates():
+    context = greeted()
+    ids = {save(context, s)["id"] for s in ("Likes green tea", "Dislikes black tea")}
+    assert {m["id"] for m in call(recall_memory, context, query="tea")["memories"]} == ids
+
+
+def test_blocked_cleanup_is_reported_as_pending(monkeypatch):
+    monkeypatch.setattr(store, "forget", lambda memory_id: False)
+    result = call(forget_memory, greeted(), id=1)
+    assert result["cleanup_pending"] is True
+    assert "cleanup will finish shortly" in result["tell_user"]
+
+
+def test_unknown_id():
+    assert call(forget_memory, greeted(), id=99)["forgotten"] is False
+
+
+def test_bot_registers_tools_and_guidance():
+    source = (Path(__file__).parents[1] / "bot.py").read_text()
+    assert "*MEMORY_TOOLS" in source
+    for phrase in ("say the saved summary", "ask once whether", "dashboard "):
+        assert phrase in source
+    assert LLMContext(messages=[], tools=MEMORY_TOOLS).tools
