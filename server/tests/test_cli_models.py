@@ -433,7 +433,7 @@ def test_compare_records_scores_without_touching_postings(tmp_path):
     assert row["by_backend"]["codex"]["fit_score"] == 0.4
     assert row["by_backend"]["claude-code:sonnet"]["fit_score"] == 0.8
     assert postings.get(a)["fit_score"] is None  # your saved posting is unchanged
-    page = TestClient(create_app()).get("/compare").text
+    page = TestClient(create_app(), base_url="http://localhost:7861").get("/compare").text
     assert "fit 0.4" in page and "fit 0.8" in page and "claude-code:sonnet" in page
 
 

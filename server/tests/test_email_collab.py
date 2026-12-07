@@ -150,7 +150,7 @@ def test_voice_summary_and_revise_tools():
 def test_dashboard_shows_summary_facts_and_rewrite():
     cid = saranya()
     mid = draft_one(cid)
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost:7861")
     page = client.get("/outreach").text
     assert SUMMARY["gist"] in page and "new vaccine platforms" in page and "Rewrite" in page
     client.post(f"/outreach/{mid}/revise", data={"instruction": "shorter"})

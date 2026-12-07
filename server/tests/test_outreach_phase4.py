@@ -422,7 +422,7 @@ def test_dashboard_rejects_a_stale_reviewed_recipient():
     cid = dana()
     oid = messages.add_draft(cid, "Reviewed subject", good_body())
     route = f"/outreach/{oid}/status"
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     contacts.set_email(cid, "different@example.invalid", "user", None)
     response = web.post(route, data={"status": "approved", "recipient": "dana@acme.bio"})
     assert "address changed" in response.text
@@ -434,7 +434,7 @@ def test_bulk_approval_only_uses_recipients_shown_on_the_page():
     first_contact = dana()
     first = messages.add_draft(first_contact, "First", good_body())
     second = messages.add_draft(dana(email="bo@acme.bio"), "Second", good_body())
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     page = web.get("/outreach").text
     assert f'name="recipient-{first}" value="dana@acme.bio"' in page
     assert f'name="recipient-{second}" value="bo@acme.bio"' in page
@@ -624,7 +624,7 @@ def test_interrupted_send_requires_deliberate_dashboard_review(monkeypatch):
         sender.send_due(gmail, now=now)
     assert sender.send_due(gmail, now=now) == []
 
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     route = f"/outreach/{oid}/review-delivery"
     assert "Sending or interrupted" in web.get("/outreach").text
     form = {"status": "sending", "action": "draft"}
@@ -688,7 +688,7 @@ def test_draft_emails_tool():
 
 def test_outreach_page_edit_approve_reject(monkeypatch):
     monkeypatch.delenv("CAREER_SEND_ENABLED", raising=False)
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     a = messages.add_draft(dana(), "Original", good_body())
     b = messages.add_draft(dana(name="Bo Chen", email="bo@acme.bio"), "Other", good_body())
     page = web.get("/outreach").text
@@ -711,7 +711,7 @@ def test_dashboard_approval_wakes_worker_after_commit(monkeypatch):
         seen.append([row["id"] for row in messages.queue("approved")])
 
     monkeypatch.setattr("jarvie.outreach.web.ensure_worker", ensure_worker)
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     web.post(f"/outreach/{first}/status", data={"status": "approved", "recipient": "dana@acme.bio"})
     web.post("/outreach/approve-all", data={f"recipient-{second}": "bo@acme.bio"})
     web.post("/outreach/approve-all")  # No remaining drafts to approve.

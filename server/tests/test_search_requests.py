@@ -118,14 +118,20 @@ def test_no_worker_means_a_warning(profile_path):
     assert call(job_status)["worker_running"] is False
     letter = call(career_tools.write_cover_letter, posting_id=1)
     assert letter["worker_running"] is False
-    assert "worker isn't running" in TestClient(create_app()).get("/jobs").text
+    assert (
+        "worker isn't running"
+        in TestClient(create_app(), base_url="http://localhost:7861").get("/jobs").text
+    )
 
 
 def test_running_worker_means_no_warning(profile_path):
     jobs.heartbeat()
     jobs.enqueue("find_email", {"name": "A B", "domain": "x.com"})
     assert jobs.worker_running() and jobs.worker_note() == {}
-    assert "worker isn't running" not in TestClient(create_app()).get("/jobs").text
+    assert (
+        "worker isn't running"
+        not in TestClient(create_app(), base_url="http://localhost:7861").get("/jobs").text
+    )
     jobs.heartbeat(alive=False)  # clean shutdown
     assert not jobs.worker_running()
 
@@ -195,7 +201,7 @@ def test_failed_jobs_can_be_retried_from_the_dashboard(profile_path):
     job_id = jobs.enqueue("discover_postings", {"ai_score": 0})
     jobs.claim_next()
     jobs.fail(job_id, "no handler for discover_postings")
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     assert "Retry" in web.get("/jobs").text
     web.post(f"/jobs/{job_id}/retry")
     job = jobs.get(job_id)
@@ -204,7 +210,7 @@ def test_failed_jobs_can_be_retried_from_the_dashboard(profile_path):
 
 
 def test_every_page_shows_every_tab(profile_path):
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     tabs = [
         "Postings",
         "Pipeline",

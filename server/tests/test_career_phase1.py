@@ -222,7 +222,7 @@ def test_add_posting_queues_url_or_text():
 
 @pytest.fixture
 def web(profile_path):
-    return TestClient(create_app())
+    return TestClient(create_app(), base_url="http://localhost:7861")
 
 
 def test_dashboard_pages_render(web):
