@@ -304,15 +304,16 @@ def list(  # noqa: A001 - the name this API is specified with
 
 
 def search(
-    query: str, *, include_sensitive: bool = False, limit: int = 10
+    query: str, *, include_sensitive: bool = False, match_all: bool = False, limit: int = 10
 ) -> builtins.list[Memory]:
     """Active, unexpired memories whose summary has any word in `query`, best first.
 
     Words of 3 or more characters also match as prefixes, so "Taiwan" finds "Taiwanese".
+    match_all requires every word instead of any.
     """
     # Punctuation is dropped, so "what's" can't become the prefix "s"*; quoting keeps words
     # such as OR from being read as FTS5 syntax.
-    match = " OR ".join(
+    match = (" AND " if match_all else " OR ").join(
         f'"{w}"*' if len(w) >= 3 else f'"{w}"' for w in re.findall(r"[^\W_]+", query)
     )
     if not match:

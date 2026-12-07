@@ -83,7 +83,8 @@ def test_save_reopen_recall_correct_forget():
         "forgotten": True,
         "cleanup_pending": False,
     }
-    assert call(recall_memory, later, query="soy") == {"found": False, "memories": []}
+    gone = call(recall_memory, later, query="soy")
+    assert gone["no_direct_match"] is True and gone["memories"] == []
 
 
 def test_remember_needs_new_user_turns():
@@ -127,6 +128,27 @@ def test_direct_ask_returns_sensitive_summary_only_with_a_query():
     for query in ("", "  "):
         refused = call(recall_memory, context, query=query, include_sensitive=True)
         assert "error" in refused and "insulin" not in str(refused).lower()
+
+
+def test_sensitive_text_needs_every_query_word():
+    context = greeted()
+    insulin = save(context, "Insulin dose is 10 units", sensitive=True)["id"]
+    save(context, "Antidepressant dose was reduced", sensitive=True)
+
+    result = call(recall_memory, context, query="insulin dose", include_sensitive=True)
+    assert [m["id"] for m in result["memories"] if "summary" in m] == [insulin]
+    assert "Antidepressant" not in str(result) and "note" not in result
+
+    result = call(recall_memory, context, query="my insulin dose", include_sensitive=True)
+    assert not any("summary" in m for m in result["memories"])
+    assert "only the distinctive words" in result["note"]
+
+
+def test_no_match_is_flagged_even_with_nothing_to_offer():
+    context = greeted()
+    save(context, "Takes insulin daily", sensitive=True)
+    result = call(recall_memory, context, query="zebra")
+    assert result["no_direct_match"] is True and result["memories"] == []
 
 
 def test_correct_and_forget_sensitive_memory():

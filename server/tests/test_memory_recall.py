@@ -124,9 +124,9 @@ def test_briefing_budget():
         store.save("preference", f"long {i} " + "x" * 190, sources=[VOICE])
     store.save("preference", "y" * 700, sources=[VOICE])  # too big alone: skipped
     brief = tools.briefing()
-    listed = brief[brief.index("[") : brief.rindex("]") + 1]
-    assert len(listed) <= tools.MEMORY_BRIEFING_CHARS
-    assert "long 7" in listed and "yyy" not in listed
+    # The only things saved here, so the whole briefing is the memory part.
+    assert len(brief) <= tools.MEMORY_BRIEFING_CHARS
+    assert "long 7" in brief and "yyy" not in brief
 
 
 def test_briefing_is_local_and_survives_a_store_failure(monkeypatch):
