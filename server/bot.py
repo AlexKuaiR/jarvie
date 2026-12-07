@@ -56,6 +56,7 @@ from jarvie.career.tools import CAREER_TOOLS
 from jarvie.config import TZ
 from jarvie.job_notices import JobWatcher, watch_jobs
 from jarvie.job_tools import JOB_TOOLS
+from jarvie.memory.intent import mark_injected
 from jarvie.outreach.tools import OUTREACH_TOOLS
 from jarvie.tools import ALL_TOOLS, briefing
 from jarvie.usage.session import UsageObserver
@@ -193,7 +194,9 @@ async def run_bot(transport: BaseTransport):
         greeting = "Please introduce yourself."
         if brief:
             greeting = f"{greeting}\n{brief}"
-        context.add_message({"role": "user", "content": greeting})
+        greeting_message = {"role": "user", "content": greeting}
+        context.add_message(greeting_message)
+        mark_injected(context, greeting_message)
         await task.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_connected")
