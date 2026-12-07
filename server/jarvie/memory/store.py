@@ -144,6 +144,14 @@ def _opt_dt(text: str | None) -> datetime | None:
 def _connection() -> Iterator[Connection]:
     conn = connect_with(MEMORY_SCHEMA)
     try:
+        conn.execute("PRAGMA secure_delete=ON")  # freed pages are zeroed, not left holding old text
+        # The option lives in the index itself, so check it instead of rewriting it on every
+        # connection; this also covers databases created before it was turned on.
+        if not conn.execute(
+            "SELECT 1 FROM memories_fts_config WHERE k = 'secure-delete' AND v = 1"
+        ).fetchone():
+            conn.execute("INSERT INTO memories_fts(memories_fts, rank) VALUES('secure-delete', 1)")
+            conn.commit()
         yield conn
     finally:
         conn.close()
@@ -307,7 +315,7 @@ def search(
     if not match:
         return []
     sql = f"""SELECT m.* FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid
-              WHERE memories_fts MATCH ? AND {_LIVE} ORDER BY memories_fts.rank LIMIT ?"""
+              WHERE memories_fts MATCH ? AND {_LIVE} ORDER BY memories_fts.rank, m.id DESC LIMIT ?"""
     with _read() as conn:
         rows = conn.execute(sql, (match, _ts(), include_sensitive, limit)).fetchall()
         return [_decode(conn, r) for r in rows]
@@ -371,3 +379,8 @@ def forget(memory_id: int) -> None:
             (_ts(), memory_id),
         )
     log.info("memory %s forgotten", memory_id)
+    # Committed text can still sit in the WAL file until it is checkpointed and truncated.
+    with _connection() as conn:
+        busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+    if busy:
+        log.info("memory %s: WAL checkpoint busy, the next checkpoint will clear it", memory_id)

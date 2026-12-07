@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -146,7 +147,7 @@ def test_search_hides_forgotten_superseded_expired_and_sensitive():
     store.save("fact", "Fish named Bubbles", sources=[VOICE], expires_at=PAST)
     secret = store.save("fact", "Cat medication is zyrtec", sources=[VOICE], sensitive=True)
 
-    assert [m.id for m in store.search("named")] == [live, old]
+    assert {m.id for m in store.search("named")} == {live, old}
     assert (
         store.search("Rex") == [] and store.search("Kiwi") == [] and store.search("Bubbles") == []
     )
@@ -246,3 +247,24 @@ def test_nul_in_query_is_safe():
     memory_id = store.save("fact", "I drink tea", sources=[VOICE])
     assert [m.id for m in store.search("tea\x00")] == [memory_id]
     assert store.search("\x00") == []
+
+
+def test_forgotten_text_is_gone_from_the_database_and_wal_files():
+    word = "zqxsecretword"
+    for i in range(30):
+        store.save("fact", f"filler memory number {i} about topic{i}", sources=[VOICE])
+    doomed = store.save("fact", f"{word} lives here", sources=[Source("voice", f"my {word}")])
+    store.forget(doomed)
+
+    blocks = b"".join(r[0] for r in _sql("SELECT block FROM memories_fts_data"))
+    assert word.encode() not in blocks
+    raw = b"".join(
+        p.read_bytes() for p in (Path(db.DB_PATH), Path(f"{db.DB_PATH}-wal")) if p.exists()
+    )
+    assert raw.count(word.encode()) == 0
+
+
+def test_search_ties_come_back_newest_first():
+    a = store.save("fact", "tea is good", sources=[VOICE])
+    b = store.save("fact", "tea is good", sources=[VOICE])
+    assert [m.id for m in store.search("tea")] == [b, a]
