@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS memory_sources (
     memory_id INTEGER NOT NULL REFERENCES memories(id),
     origin TEXT NOT NULL CHECK (origin IN ('voice', 'dashboard')),
     excerpt TEXT NOT NULL,          -- the user's own turns, supplied by the caller
-    observed_at TEXT NOT NULL
+    observed_at TEXT NOT NULL,
+    superseded INTEGER NOT NULL DEFAULT 0  -- 1 once a correction replaced what it supported
 );
 CREATE INDEX IF NOT EXISTS memory_sources_memory ON memory_sources(memory_id);
 
@@ -140,7 +141,7 @@ def _opt_dt(text: str | None) -> datetime | None:
 
 
 @contextmanager
-def _read() -> Iterator[Connection]:
+def _connection() -> Iterator[Connection]:
     conn = connect_with(MEMORY_SCHEMA)
     try:
         yield conn
@@ -149,9 +150,17 @@ def _read() -> Iterator[Connection]:
 
 
 @contextmanager
+def _read() -> Iterator[Connection]:
+    """One read transaction, so every query inside sees the same snapshot."""
+    with _connection() as conn:
+        conn.execute("BEGIN")
+        yield conn
+
+
+@contextmanager
 def _write() -> Iterator[Connection]:
     """One transaction: committed on success, rolled back on any exception."""
-    with _read() as conn, conn:
+    with _connection() as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         yield conn
 
@@ -183,7 +192,7 @@ def _row(conn: Connection, memory_id: int) -> Row:
 
 def _decode(conn: Connection, r: Row) -> Memory:
     sources = conn.execute(
-        "SELECT origin, excerpt, observed_at FROM memory_sources WHERE memory_id = ? ORDER BY id",
+        "SELECT origin, excerpt, observed_at FROM memory_sources WHERE memory_id = ? AND NOT superseded ORDER BY id",
         (r["id"],),
     ).fetchall()
     return Memory(
@@ -293,6 +302,7 @@ def search(
 ) -> builtins.list[Memory]:
     """Active, unexpired memories whose summary has every word in `query`, best first."""
     # Quote each word so punctuation in spoken text can't be read as FTS5 syntax.
+    query = query.replace("\x00", " ")  # FTS5 can't take NUL inside a quoted string
     match = " ".join('"' + w.replace('"', '""') + '"' for w in query.split())
     if not match:
         return []
@@ -324,6 +334,7 @@ def correct(memory_id: int, new_summary: str, *, expected_revision: int, source:
             "UPDATE memories SET summary = ?, revision = ?, updated_at = ? WHERE id = ?",
             (new_summary.strip(), revision, now, memory_id),
         )
+        conn.execute("UPDATE memory_sources SET superseded = 1 WHERE memory_id = ?", (memory_id,))
         _add_sources(conn, memory_id, [source])
     log.info("memory %s corrected to revision %s", memory_id, revision)
     return revision

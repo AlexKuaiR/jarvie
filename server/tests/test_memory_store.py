@@ -68,7 +68,8 @@ def test_correct_writes_revision_row_and_source():
     )
     rows = _sql("SELECT revision, prior_summary, change_source FROM memory_revisions")
     assert [tuple(r) for r in rows] == [(2, "Lives in Boston", "dashboard")]
-    assert [s.origin for s in store.get(memory_id).sources] == ["voice", "dashboard"]
+    assert [s.origin for s in store.get(memory_id).sources] == ["dashboard"]
+    assert _sql("SELECT COUNT(*) FROM memory_sources")[0][0] == 2  # the old one is kept, hidden
 
 
 def test_forget_leaves_no_text_anywhere():
@@ -201,3 +202,47 @@ def test_input_validation():
     with pytest.raises(ValueError):
         store.save("fact", "x", sources=[VOICE], expires_at=datetime(2030, 1, 1))
     assert _counts() == [0, 0, 0, 0]
+
+
+def test_search_returns_only_sources_for_the_current_summary():
+    memory_id = store.save(
+        "fact", "I live in Boston", sources=[Source("voice", "I live in Boston")]
+    )
+    store.correct(
+        memory_id,
+        "I live in Newton",
+        expected_revision=1,
+        source=Source("voice", "I moved to Newton"),
+    )
+
+    (found,) = store.search("Newton")
+    assert [s.excerpt for s in found.sources] == ["I moved to Newton"]
+    assert [s.excerpt for s in store.get(memory_id).sources] == ["I moved to Newton"]
+
+
+def test_search_is_one_snapshot_across_a_concurrent_change(monkeypatch):
+    memory_id = store.save("fact", "I live in Boston", sources=[Source("voice", "public excerpt")])
+    real_decode = store._decode
+
+    def decode_after_other_writer(conn, row):
+        monkeypatch.setattr(store, "_decode", real_decode)
+        revision = store.set_sensitive(memory_id, True, expected_revision=1)
+        store.correct(
+            memory_id,
+            "I live in Newton",
+            expected_revision=revision,
+            source=Source("voice", "secret excerpt"),
+        )
+        return real_decode(conn, row)
+
+    monkeypatch.setattr(store, "_decode", decode_after_other_writer)
+    (found,) = store.search("Boston")
+
+    assert [s.excerpt for s in found.sources] == ["public excerpt"]
+    assert store.search("Boston") == [] and store.search("Newton") == []
+
+
+def test_nul_in_query_is_safe():
+    memory_id = store.save("fact", "I drink tea", sources=[VOICE])
+    assert [m.id for m in store.search("tea\x00")] == [memory_id]
+    assert store.search("\x00") == []
