@@ -61,7 +61,7 @@ def test_save_reopen_recall_correct_forget():
     later = greeted()  # a new session against the same database
     [found] = call(recall_memory, later, query="oat")["memories"]
     assert found["id"] == saved["id"]
-    assert found["source_excerpt"] == "I like oat milk."
+    assert "source_excerpt" not in found
     [source] = store.get(found["id"]).sources
     assert (source.origin, source.excerpt) == ("voice", "I like oat milk.\nRemember that.")
 
@@ -75,7 +75,9 @@ def test_save_reopen_recall_correct_forget():
     )
     assert fixed["corrected"] and fixed["revision"] == 2
     [found] = call(recall_memory, later, query="soy")["memories"]
-    assert found["source_excerpt"] == "Actually it's soy milk."
+    assert "source_excerpt" not in found
+    [source] = store.get(found["id"]).sources
+    assert source.excerpt == "Actually it's soy milk."
 
     assert call(forget_memory, later, id=found["id"]) == {
         "forgotten": True,
@@ -101,7 +103,33 @@ def test_failed_save_keeps_the_turns():
     assert call(remember, context, summary="Likes tea", kind="fact", sensitive=False)["saved"]
 
 
-def test_sensitive_text_is_never_returned():
+def test_default_recall_withholds_sensitive_text():
+    context = greeted()
+    saved = save(context, "Takes insulin daily", sensitive=True)
+    assert saved["summary"] == "Takes insulin daily"
+    for query in ("insulin", ""):
+        result = call(recall_memory, context, query=query)
+        assert result["memories"] == [{"id": saved["id"], "revision": 1, "sensitive": True}]
+        assert "include_sensitive=true" in result["note"]
+        assert "insulin" not in str(result).lower()
+
+
+def test_direct_ask_returns_sensitive_summary_only_with_a_query():
+    context = greeted()
+    saved = save(context, "Takes insulin daily", sensitive=True)
+    [found] = call(recall_memory, context, query="insulin", include_sensitive=True)["memories"]
+    assert found == {
+        "id": saved["id"],
+        "revision": 1,
+        "sensitive": True,
+        "summary": "Takes insulin daily",
+    }
+    for query in ("", "  "):
+        refused = call(recall_memory, context, query=query, include_sensitive=True)
+        assert "error" in refused and "insulin" not in str(refused).lower()
+
+
+def test_correct_and_forget_sensitive_memory():
     context = greeted()
     saved = save(context, "Takes insulin daily", sensitive=True)
     say(context, "change it to twice daily")
@@ -112,22 +140,10 @@ def test_sensitive_text_is_never_returned():
         new_summary="Takes insulin twice daily",
         expected_revision=1,
     )
-    results = [saved, fixed] + [call(recall_memory, context, query=q) for q in ("insulin", "")]
-    assert "insulin" not in str(results).lower()
-    assert "dashboard memory page" in results[-1]["sensitive_match"]
-    assert results[-1]["memories"] == []
-
-
-def test_other_memorys_excerpt_does_not_leak_sensitive_talk():
-    context = greeted()
-    save(context, "Takes 20 units of insulin", sensitive=True)
-    say(context, "so 20 units tonight")
-    say(context, "bump it to thirty tomorrow")
-    say(context, "my insulin goes next to the oat milk")
-    say(context, "I like oat milk")
-    call(remember, context, summary="Likes oat milk", kind="preference", sensitive=False)
-    [found] = call(recall_memory, context, query="oat")["memories"]
-    assert found["source_excerpt"] == "I like oat milk"
+    assert fixed["corrected"] and fixed["summary"] == "Takes insulin twice daily"
+    assert store.get(saved["id"]).sensitive
+    assert call(forget_memory, context, id=saved["id"])["forgotten"]
+    assert store.list(include_sensitive=True) == []
 
 
 def test_stale_revision_changes_nothing():
@@ -199,5 +215,6 @@ def test_bot_registers_tools_and_guidance():
         "If what they want remembered sounds sensitive (health, finances, relationships, "
         "credentials, location), ask once whether to mark it sensitive before saving.",
         "Never ask about sensitivity at any other time, including the greeting.",
-        "Never speak a sensitive memory; say it is on the dashboard memory page.",
+        "Never bring up a sensitive memory on your own, including in the greeting.",
     ]
+    assert "Say one only when the user directly asks about it." in text
