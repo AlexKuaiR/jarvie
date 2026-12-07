@@ -164,6 +164,18 @@ def test_ambiguous_query_returns_all_candidates():
     assert {m["id"] for m in call(recall_memory, context, query="tea")["memories"]} == ids
 
 
+def test_ambiguous_sensitive_query_returns_all_candidates_without_text():
+    context = greeted()
+    ids = {
+        save(context, s, sensitive=True)["id"]
+        for s in ("Takes medication for asthma", "Takes medication for migraines")
+    }
+    found = call(recall_memory, context, query="medication")["memories"]
+    assert sorted(found, key=lambda m: m["id"]) == [
+        {"id": i, "revision": 1, "sensitive": True} for i in sorted(ids)
+    ]
+
+
 def test_blocked_cleanup_is_reported_as_pending(monkeypatch):
     monkeypatch.setattr(store, "forget", lambda memory_id: False)
     result = call(forget_memory, greeted(), id=1)
