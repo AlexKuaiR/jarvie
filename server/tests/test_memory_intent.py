@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from pipecat.processors.aggregators.llm_context import LLMContext
 
@@ -83,3 +85,88 @@ def test_trimming_messages_does_not_resurface_saved_turns():
     ctx.set_messages(ctx.get_messages()[-1:])  # e.g. context summarization drops history
     ctx.add_message({"role": "user", "content": "new"})
     assert user_turns_since_last_save(ctx) == ["new"]
+
+
+def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
+    """Drives the real on_client_ready handler in bot.run_bot with stubbed services."""
+    from pipecat.frames.frames import LLMRunFrame
+
+    import bot
+
+    captured = {}
+
+    class Fake:
+        Settings = staticmethod(lambda **kw: None)
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def input(self):
+            return None
+
+        def output(self):
+            return None
+
+        def event_handler(self, name):
+            return lambda fn: fn
+
+    class FakePair:
+        def __new__(cls, *args, **kwargs):
+            return (Fake(), Fake())
+
+    class FakeTask(Fake):
+        def __init__(self, *args, **kwargs):
+            self.queued = []
+            self.rtvi = self
+            captured["task"] = self
+
+        def event_handler(self, name):
+            def register(fn):
+                captured.setdefault("handlers", {})[name] = fn
+                return fn
+
+            return register
+
+        async def queue_frames(self, frames):
+            self.queued.extend(frames)
+
+    class FakeRunner(Fake):
+        async def run(self, task):
+            await captured["handlers"]["on_client_ready"](task)
+
+    class FakeContext(LLMContext):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            captured["context"] = self
+
+    async def fake_watch_jobs(*args, **kwargs):
+        return None
+
+    for name in (
+        "DeepgramSTTService",
+        "CartesiaTTSService",
+        "OpenAILLMService",
+        "SileroVADAnalyzer",
+        "LocalSmartTurnAnalyzerV3",
+        "AwakeAtStartWakePhrase",
+        "Pipeline",
+        "UsageObserver",
+        "UserTurnStrategies",
+        "LLMUserAggregatorParams",
+    ):
+        monkeypatch.setattr(bot, name, Fake)
+    monkeypatch.setattr(bot, "LLMContextAggregatorPair", FakePair)
+    monkeypatch.setattr(bot, "PipelineTask", FakeTask)
+    monkeypatch.setattr(bot, "PipelineRunner", FakeRunner)
+    monkeypatch.setattr(bot, "LLMContext", FakeContext)
+    monkeypatch.setattr(bot, "watch_jobs", fake_watch_jobs)
+    monkeypatch.setattr(bot, "briefing", lambda: "Briefing: 3 emails")
+
+    asyncio.run(bot.run_bot(Fake()))
+
+    ctx = captured["context"]
+    assert any("Briefing: 3 emails" in str(m["content"]) for m in ctx.get_messages())
+    assert user_turns_since_last_save(ctx) == []
+    ctx.add_message({"role": "user", "content": "remember aisle seats"})
+    assert user_turns_since_last_save(ctx) == ["remember aisle seats"]
+    assert any(isinstance(f, LLMRunFrame) for f in captured["task"].queued)
