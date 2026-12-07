@@ -185,6 +185,14 @@ def test_search_matches_any_word_and_prefixes():
     assert store.search("Ta") == []  # under 3 letters: whole words only
 
 
+def test_exact_search_matches_whole_words_only():
+    hiv = store.save("fact", "HIV test was negative", sources=[VOICE])
+    hives = store.save("fact", "Hives testing confirmed a shellfish allergy", sources=[VOICE])
+
+    assert [m.id for m in store.search("hiv test", exact=True)] == [hiv]
+    assert {m.id for m in store.search("hiv test")} == {hiv, hives}
+
+
 def test_one_active_memory_per_key():
     first = store.save("fact", "Name is Alex", sources=[VOICE], key="name")
     with pytest.raises(MemoryConflict):

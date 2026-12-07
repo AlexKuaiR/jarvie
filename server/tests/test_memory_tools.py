@@ -144,6 +144,19 @@ def test_sensitive_text_needs_every_query_word():
     assert "only the distinctive words" in result["note"]
 
 
+def test_sensitive_text_is_never_unlocked_by_prefix():
+    context = greeted()
+    hiv = save(context, "HIV test was negative", sensitive=True)["id"]
+    hives = save(context, "Hives testing confirmed a shellfish allergy", sensitive=True)["id"]
+
+    result = call(recall_memory, context, query="HIV test", include_sensitive=True)
+    memories = {m["id"]: m for m in result["memories"]}
+    assert memories[hiv]["summary"] == "HIV test was negative"
+    assert memories[hives] == {"id": hives, "revision": 1, "sensitive": True}
+    for word in ("hives", "testing", "confirmed", "shellfish", "allergy"):
+        assert word not in str(result).lower()
+
+
 def test_no_match_is_flagged_even_with_nothing_to_offer():
     context = greeted()
     save(context, "Takes insulin daily", sensitive=True)

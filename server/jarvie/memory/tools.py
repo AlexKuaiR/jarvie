@@ -89,11 +89,11 @@ async def recall_memory(params: FunctionCallParams, query: str, include_sensitiv
             }
         )
         return
-    # Any-word search is too loose to unlock sensitive text: "insulin dose" also matches
-    # other doses.
+    # Unlocking sensitive text needs every word (any-word lets "insulin dose" match other
+    # doses) and no prefixes ("hiv"* matches "Hives", "test"* matches "testing").
     unlocked: set[int] = set()
     if include_sensitive:
-        unlocked = {m.id for m in store.search(query, include_sensitive=True, match_all=True)}
+        unlocked = {m.id for m in store.search(query, include_sensitive=True, exact=True)}
     memories = []
     for m in found:
         memory: dict = {"id": m.id, "revision": m.revision}
