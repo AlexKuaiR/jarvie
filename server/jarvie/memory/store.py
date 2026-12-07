@@ -145,13 +145,6 @@ def _connection() -> Iterator[Connection]:
     conn = connect_with(MEMORY_SCHEMA)
     try:
         conn.execute("PRAGMA secure_delete=ON")  # freed pages are zeroed, not left holding old text
-        # The option lives in the index itself, so check it instead of rewriting it on every
-        # connection; this also covers databases created before it was turned on.
-        if not conn.execute(
-            "SELECT 1 FROM memories_fts_config WHERE k = 'secure-delete' AND v = 1"
-        ).fetchone():
-            conn.execute("INSERT INTO memories_fts(memories_fts, rank) VALUES('secure-delete', 1)")
-            conn.commit()
         yield conn
     finally:
         conn.close()
@@ -267,6 +260,8 @@ def save(
             ).lastrowid
             _add_sources(conn, memory_id, sources)
     except IntegrityError as e:
+        if "memories.key" not in str(e):  # only the active-key unique index means a duplicate
+            raise
         raise MemoryConflict(f"an active memory already has key {key!r}") from e
     log.info("memory %s saved (kind=%s)", memory_id, kind)
     return memory_id
@@ -361,26 +356,33 @@ def set_sensitive(memory_id: int, value: bool, *, expected_revision: int) -> int
     return revision
 
 
-def forget(memory_id: int) -> None:
-    """Delete the summary, sources and history, keeping an id marked 'forgotten'. Idempotent."""
+def forget(memory_id: int) -> bool:
+    """Delete the summary, sources and history, keeping an id marked 'forgotten'.
+
+    Returns True once the WAL checkpoint has fully truncated the log, so no copy of the text
+    remains on disk. False means a reader blocked it; call forget() again to finish. Safe to
+    repeat: an already-forgotten memory only re-runs the checkpoint.
+    """
     with _write() as conn:
         r = conn.execute("SELECT status FROM memories WHERE id = ?", (memory_id,)).fetchone()
         if r is None:
             raise MemoryNotFound(f"no memory {memory_id}")
-        if r["status"] == "forgotten":
-            return
-        conn.execute("DELETE FROM memory_sources WHERE memory_id = ?", (memory_id,))
-        conn.execute("DELETE FROM memory_revisions WHERE memory_id = ?", (memory_id,))
-        # The update trigger removes the old summary from the index.
-        conn.execute(
-            """UPDATE memories SET status = 'forgotten', summary = '', scope = '', key = NULL,
-               sensitive = 0, effective_at = NULL, expires_at = NULL, updated_at = ?
-               WHERE id = ?""",
-            (_ts(), memory_id),
-        )
-    log.info("memory %s forgotten", memory_id)
+        if r["status"] == "active":
+            conn.execute("DELETE FROM memory_sources WHERE memory_id = ?", (memory_id,))
+            conn.execute("DELETE FROM memory_revisions WHERE memory_id = ?", (memory_id,))
+            # The update trigger removes the summary from the index, but FTS5 only tombstones
+            # it; rebuilding rewrites the index from the (now blank) table, dropping the text.
+            conn.execute(
+                """UPDATE memories SET status = 'forgotten', summary = '', scope = '', key = NULL,
+                   sensitive = 0, effective_at = NULL, expires_at = NULL, updated_at = ?
+                   WHERE id = ?""",
+                (_ts(), memory_id),
+            )
+            conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
+            log.info("memory %s forgotten", memory_id)
     # Committed text can still sit in the WAL file until it is checkpointed and truncated.
     with _connection() as conn:
         busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
     if busy:
-        log.info("memory %s: WAL checkpoint busy, the next checkpoint will clear it", memory_id)
+        log.info("memory %s: WAL checkpoint busy, call forget again to finish", memory_id)
+    return not busy

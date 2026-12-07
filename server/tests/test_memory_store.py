@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from sqlite3 import IntegrityError
 
 import pytest
 
@@ -268,3 +269,37 @@ def test_search_ties_come_back_newest_first():
     a = store.save("fact", "tea is good", sources=[VOICE])
     b = store.save("fact", "tea is good", sources=[VOICE])
     assert [m.id for m in store.search("tea")] == [b, a]
+
+
+def _disk_copies(word):
+    files = (Path(db.DB_PATH), Path(f"{db.DB_PATH}-wal"))
+    return sum(p.read_bytes().count(word.encode()) for p in files if p.exists())
+
+
+def test_forget_reports_a_blocked_checkpoint_and_a_retry_finishes_it():
+    word = "zqxblockedword"
+    for i in range(30):
+        store.save("fact", f"filler memory number {i} about topic{i}", sources=[VOICE])
+    reader = db.connect()
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM memories").fetchone()  # pins the WAL from here on
+    try:
+        doomed = store.save("fact", f"{word} lives here", sources=[Source("voice", f"my {word}")])
+        assert store.forget(doomed) is False
+        assert Path(f"{db.DB_PATH}-wal").read_bytes().count(word.encode()) > 0
+    finally:
+        reader.rollback()
+        reader.close()
+
+    assert store.forget(doomed) is True  # already forgotten: still finishes the checkpoint
+    assert _disk_copies(word) == 0
+    assert len(store.search("filler")) == 10
+
+
+def test_non_key_integrity_errors_are_not_reported_as_key_conflicts(monkeypatch):
+    def boom(*args):
+        raise IntegrityError("FOREIGN KEY constraint failed")
+
+    monkeypatch.setattr(store, "_add_sources", boom)
+    with pytest.raises(IntegrityError):
+        store.save("fact", "Lives in Boston", sources=[VOICE])
