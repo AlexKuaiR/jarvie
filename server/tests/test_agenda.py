@@ -99,7 +99,7 @@ def test_dashboard_briefing_shows_persisted_results_and_links_older_jobs(monkeyp
     for _ in range(51):
         jobs.enqueue("find_contacts")
 
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     response = web.get("/agenda")
     assert response.status_code == 200
     assert "Today’s assignment" in response.text

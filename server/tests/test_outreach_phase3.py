@@ -244,7 +244,7 @@ def test_contact_tools():
 
 
 def test_contacts_page(tmp_path):
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     web.post("/contacts", data={"name": "Prof. Kim", "email": "kim@berkeley.edu", "company": ""})
     cid = contacts.search()[0]["id"]
     page = web.get("/contacts").text

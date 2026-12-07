@@ -572,7 +572,10 @@ def test_summary_reaches_the_chatbot_and_the_dashboard(prof):
     job = run_search(prof, FakeAgent(scores_except()))
     reply = call(job_tools.job_status, job_id=job["id"])
     assert reply["job"]["result"]["summary"].startswith("You asked for 2.")
-    assert "You asked for 2." in TestClient(create_app()).get("/jobs").text
+    assert (
+        "You asked for 2."
+        in TestClient(create_app(), base_url="http://localhost:7861").get("/jobs").text
+    )
 
 
 def test_errors_ending_scoring_report_every_posting_that_was_tried(prof):

@@ -116,7 +116,7 @@ def test_score_saved_postings_on_demand(prof):
 
 def test_dashboard_score_button_and_gate_hint(prof):
     pid = postings.save(company="CACI", title="SWE Intern", source="web", url="https://c/1")
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     assert "Score with AI" in web.get(f"/postings/{pid}").text
     web.post(f"/postings/{pid}/score")
     assert jobs.recent()[0]["params"] == {"posting_ids": [pid]}

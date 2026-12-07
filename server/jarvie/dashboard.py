@@ -8,9 +8,10 @@ only, so nothing is reachable from other machines.
 """
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from . import agenda, briefs, jobs
@@ -173,12 +174,43 @@ def add_brief_and_job_routes(app: FastAPI) -> None:
         return back("/jobs")
 
 
-def create_app() -> FastAPI:
+DEFAULT_ALLOWED_HOSTS = ("127.0.0.1:7861", "localhost:7861")
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def add_cross_site_guard(app: FastAPI, allowed_hosts: tuple[str, ...]) -> None:
+    """Reject state-changing requests from other sites or rebound DNS names."""
+    hosts = {h.lower() for h in allowed_hosts}
+    origins = {f"http://{h}" for h in hosts}
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if request.method not in SAFE_METHODS:
+            headers = request.headers
+            if headers.get("host", "").lower() not in hosts:
+                return PlainTextResponse("Forbidden: unexpected Host", status_code=403)
+            if "origin" in headers:
+                source = headers["origin"].lower()
+            elif "referer" in headers:
+                try:
+                    parts = urlsplit(headers["referer"])
+                except ValueError:  # e.g. an unmatched IPv6 bracket
+                    return PlainTextResponse("Forbidden: cross-site request", status_code=403)
+                source = f"{parts.scheme}://{parts.netloc}".lower()
+            else:
+                source = None  # curl and scripts send neither
+            if source is not None and source not in origins:
+                return PlainTextResponse("Forbidden: cross-site request", status_code=403)
+        return await call_next(request)
+
+
+def create_app(allowed_hosts: tuple[str, ...] = DEFAULT_ALLOWED_HOSTS) -> FastAPI:
     from .career import web as career_web
     from .outreach import web as outreach_web
 
     NAV.clear()
     app = FastAPI(title="Jarvie dashboard", docs_url=None, redoc_url=None)
+    add_cross_site_guard(app, allowed_hosts)
     career_web.add_routes(app)
     NAV.append(("/agenda", "Agenda"))
 

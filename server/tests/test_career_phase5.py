@@ -125,7 +125,7 @@ def test_document_tools(posting):
 
 
 def test_document_pages(prof, posting):
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     doc = documents.add_version(posting, "cover_letter", "Dear team at Acme", flagged=["Won X"])
     assert "Won X" in web.get(f"/documents/{doc}").text
     assert "cover_letter" in web.get("/documents").text

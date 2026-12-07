@@ -149,7 +149,7 @@ def test_dashboard_hides_expired_and_flags_soon(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CAREER_PROFILE", write_profile(tmp_path))
     save("Gone Intern", (date.today() - timedelta(days=2)).isoformat())
     save("Soon Intern", (date.today() + timedelta(days=3)).isoformat())
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost:7861")
     page = client.get("/").text
     assert "Soon Intern" in page and "in 3 days" in page
     assert "Gone Intern" not in page and "1 expired" in page

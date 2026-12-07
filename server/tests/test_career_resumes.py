@@ -251,7 +251,7 @@ def test_voice_tool_and_dashboard_set_the_resume(prof):
         "no resume named"
         in call(career_tools.set_posting_resume, posting_id=pid, resume="pm")["error"]
     )
-    web = TestClient(create_app())
+    web = TestClient(create_app(), base_url="http://localhost:7861")
     assert "Use this resume" in web.get(f"/postings/{pid}").text
     web.post(f"/postings/{pid}/resume", data={"resume": "auto"})
     assert postings.get(pid)["resume"] is None

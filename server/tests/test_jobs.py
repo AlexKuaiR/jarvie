@@ -68,7 +68,7 @@ def test_interrupted_job_requires_review_and_recovers_while_another_worker_is_up
     job_id = jobs.enqueue("discover_postings")
     attempt = jobs.claim_next()
     assert attempt is not None
-    client = TestClient(create_app())
+    client = TestClient(create_app(), base_url="http://localhost:7861")
 
     assert "Review and retry" not in client.get("/jobs").text
 
