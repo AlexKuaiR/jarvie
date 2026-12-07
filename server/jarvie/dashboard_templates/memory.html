@@ -5,14 +5,19 @@
 <p><a href="/memory">← All memories</a></p>
 <h3>Memory {{ memory.id }} <span class="pill">{{ memory.kind }}</span>{% if memory.sensitive %} <span class="pill bad">sensitive</span>{% endif %}</h3>
 <p class="muted">revision {{ memory.revision }} · scope {{ memory.scope }}{% if memory.key %} · key {{ memory.key }}{% endif %} · updated {{ memory.updated_at.strftime("%Y-%m-%d %H:%M") }} UTC</p>
-{% if unsaved is not none %}<div class="card">Your unsaved text:<pre>{{ unsaved }}</pre></div>{% endif %}
+{# Always collapsed: the draft may come from a tab where this memory was sensitive. #}
+{% if unsaved is not none %}<details class="card"><summary>Your unsaved text: click to show</summary><pre>{{ unsaved }}</pre></details>{% endif %}
+<form method="post" action="/memory/{{ memory.id }}/sensitive">
+  <input type="hidden" name="revision" value="{{ memory.revision }}">
+  <input type="hidden" name="sensitive" value="{{ 'false' if memory.sensitive else 'true' }}">
+  <button>{{ 'Unmark sensitive' if memory.sensitive else 'Mark sensitive' }}</button>
+</form>
 
 {% if memory.sensitive %}<details><summary>Sensitive memory: click to show</summary>{% endif %}
 <form method="post" action="/memory/{{ memory.id }}/edit">
   <input type="hidden" name="revision" value="{{ memory.revision }}">
   <textarea name="summary" aria-label="summary" required>{{ memory.summary }}</textarea>
-  <label><input type="checkbox" name="sensitive" value="true" {{ 'checked' if memory.sensitive }}> sensitive</label>
-  <button class="primary">Save</button>
+  <button class="primary">Save summary</button>
 </form>
 
 <h4>Sources</h4>

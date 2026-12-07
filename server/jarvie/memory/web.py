@@ -115,9 +115,15 @@ def add_routes(app: FastAPI) -> None:
 
     @app.post("/memory/export")
     def export():
-        memories = [
-            {**asdict(m), "revisions": _revisions(m.id)} for m in store.list(include_sensitive=True)
-        ]
+        memories = []
+        for m in store.list(include_sensitive=True):
+            # History is read after the list, so drop rows from corrections made in between.
+            history = [r for r in _revisions(m.id) if r["revision"] <= m.revision]
+            try:
+                store.get(m.id)  # a forget in between has already deleted the history
+            except store.MemoryError:
+                continue
+            memories.append({**asdict(m), "revisions": history})
         for m in memories:
             for record in (m, *m["sources"]):
                 for key, value in record.items():
@@ -135,16 +141,11 @@ def add_routes(app: FastAPI) -> None:
     def inspect(request: Request, memory_id: int):
         return _detail_page(request, memory_id)
 
+    # Summary and flag are separate routes: each is one store transaction, so a conflict
+    # can never leave half an edit saved.
     @app.post("/memory/{memory_id}/edit")
-    def edit(
-        request: Request,
-        memory_id: int,
-        revision: int = Form(),
-        summary: str = Form(""),
-        sensitive: bool = Form(False),
-    ):
+    def edit(request: Request, memory_id: int, revision: int = Form(), summary: str = Form("")):
         text = summary.replace("\r\n", "\n").strip()  # browsers submit CRLF line breaks
-        saved = False
         try:
             memory = store.get(memory_id)
             if memory.revision != revision:
@@ -153,27 +154,23 @@ def add_routes(app: FastAPI) -> None:
                 return _detail_page(
                     request, memory_id, error="summary can't be empty", status_code=400
                 )
-
-            steps = []
             if text != memory.summary:
                 source = store.Source("dashboard", text)
-                steps.append(
-                    lambda rev: store.correct(memory_id, text, expected_revision=rev, source=source)
-                )
-            if sensitive != memory.sensitive:
-                flag = lambda rev: store.set_sensitive(memory_id, sensitive, expected_revision=rev)
-                # Two store transactions: order them so no text is ever briefly non-sensitive.
-                steps.insert(0 if sensitive else len(steps), flag)
-            for step in steps:
-                revision = step(revision)
-                saved = True
+                store.correct(memory_id, text, expected_revision=revision, source=source)
         except store.MemoryConflict:
-            error = (
-                "Conflict: this memory changed while saving. Only part of your edit was saved."
-                if saved
-                else STALE
-            )
-            return _detail_page(request, memory_id, error=error, unsaved=text, status_code=409)
+            return _detail_page(request, memory_id, error=STALE, unsaved=text, status_code=409)
+        except store.MemoryError as e:
+            return back("/memory", str(e))
+        return back(f"/memory/{memory_id}")
+
+    @app.post("/memory/{memory_id}/sensitive")
+    def set_sensitive(
+        request: Request, memory_id: int, revision: int = Form(), sensitive: bool = Form()
+    ):
+        try:
+            store.set_sensitive(memory_id, sensitive, expected_revision=revision)
+        except store.MemoryConflict:
+            return _detail_page(request, memory_id, error=STALE, status_code=409)
         except store.MemoryError as e:
             return back("/memory", str(e))
         return back(f"/memory/{memory_id}")
