@@ -221,6 +221,9 @@ def test_bot_registers_tools_and_guidance():
         if isinstance(n, ast.Constant) and isinstance(n.value, str)
     )
     assert "say the saved summary in one short line" in text
+    # A field test read "Remember how I liked…" as a save and denied having past sessions.
+    assert "call recall_memory before asking them to repeat it" in text
+    assert "never say you can't access past sessions" in text
     # Every sentence about sensitivity, exactly: a new or reworded one that changes when
     # Jarvie may ask has to be reviewed here.
     assert [s for s in re.split(r"(?<=\.) ", text) if "sensitiv" in s] == [
