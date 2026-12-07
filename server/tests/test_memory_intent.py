@@ -1,4 +1,5 @@
 import asyncio
+import sys
 
 import pytest
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -91,6 +92,8 @@ def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
     """Drives the real on_client_ready handler in bot.run_bot with stubbed services."""
     from pipecat.frames.frames import LLMRunFrame
 
+    # Re-import under conftest's load_dotenv stub; bot loads .env at import time.
+    monkeypatch.delitem(sys.modules, "bot", raising=False)
     import bot
 
     captured = {}
