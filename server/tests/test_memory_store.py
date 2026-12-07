@@ -303,3 +303,9 @@ def test_non_key_integrity_errors_are_not_reported_as_key_conflicts(monkeypatch)
     monkeypatch.setattr(store, "_add_sources", boom)
     with pytest.raises(IntegrityError):
         store.save("fact", "Lives in Boston", sources=[VOICE])
+
+
+def test_expiry_before_year_1000_is_stored_with_a_4_digit_year():
+    store.save("fact", "Ancient fish", sources=[VOICE], expires_at=datetime(999, 1, 1, tzinfo=UTC))
+    assert _sql("SELECT expires_at FROM memories")[0][0].startswith("0999-01-01T")
+    assert store.search("fish") == []

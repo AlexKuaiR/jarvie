@@ -125,7 +125,9 @@ def _ts(moment: datetime | None = None) -> str:
     moment = moment or datetime.now(UTC)
     if moment.tzinfo is None:
         raise ValueError("datetimes must be timezone-aware")
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # isoformat always pads the year to 4 digits (strftime's %Y does not on glibc), which the
+    # text comparisons on these timestamps depend on.
+    return moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def _opt_ts(moment: datetime | None) -> str | None:
