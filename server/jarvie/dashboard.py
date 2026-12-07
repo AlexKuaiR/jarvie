@@ -192,7 +192,10 @@ def add_cross_site_guard(app: FastAPI, allowed_hosts: tuple[str, ...]) -> None:
             if "origin" in headers:
                 source = headers["origin"].lower()
             elif "referer" in headers:
-                parts = urlsplit(headers["referer"])
+                try:
+                    parts = urlsplit(headers["referer"])
+                except ValueError:  # e.g. an unmatched IPv6 bracket
+                    return PlainTextResponse("Forbidden: cross-site request", status_code=403)
                 source = f"{parts.scheme}://{parts.netloc}".lower()
             else:
                 source = None  # curl and scripts send neither

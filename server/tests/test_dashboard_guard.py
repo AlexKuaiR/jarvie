@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from jarvie import jobs
 from jarvie.dashboard import create_app
 
 GOOD_ORIGINS = ["http://127.0.0.1:7861", "http://localhost:7861"]
@@ -56,7 +57,8 @@ def test_good_referer_without_origin_passes(origin):
 
 
 @pytest.mark.parametrize(
-    "referer", ["https://evil.example/page", "http://127.0.0.1:7861.evil.example/", "garbage"]
+    "referer",
+    ["https://evil.example/page", "http://127.0.0.1:7861.evil.example/", "garbage", "http://[::1/"],
 )
 def test_bad_referer_without_origin_is_forbidden(referer):
     assert make_client().post("/_probe", headers={"referer": referer}).status_code == 403
@@ -79,11 +81,16 @@ def test_get_head_options_are_not_checked():
 
 
 def test_real_post_route_is_blocked_before_it_runs(temp_db):
-    client = make_client()
-    reply = client.post(
-        "/jobs/1/retry", headers={"origin": "https://evil.example"}, follow_redirects=False
+    with jobs.connect() as conn:
+        job_id = jobs.insert(conn, "find_contacts")
+    jobs.fail(job_id, "boom")
+    reply = make_client().post(
+        f"/jobs/{job_id}/retry",
+        headers={"origin": "http://evil.example"},
+        follow_redirects=False,
     )
     assert reply.status_code == 403
+    assert jobs.get(job_id)["status"] == "failed"
 
 
 def test_testserver_host_is_rejected_by_default_but_can_be_allowed():
