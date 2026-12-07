@@ -36,3 +36,9 @@ def no_real_cli_models(monkeypatch):
 def no_real_worker_autostart(monkeypatch):
     """Queuing a job in a test must never start a real background worker."""
     monkeypatch.setenv("JARVIE_WORKER_AUTOSTART", "0")
+
+
+@pytest.fixture(autouse=True)
+def no_real_dotenv(monkeypatch):
+    """Tests must never load server/.env (live credentials, worker autostart)."""
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **kw: False)
