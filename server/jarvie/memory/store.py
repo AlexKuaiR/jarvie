@@ -9,6 +9,7 @@ of "not found". Memory text is never logged, only ids.
 
 import builtins
 import logging
+import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -303,12 +304,18 @@ def list(  # noqa: A001 - the name this API is specified with
 
 
 def search(
-    query: str, *, include_sensitive: bool = False, limit: int = 10
+    query: str, *, include_sensitive: bool = False, exact: bool = False, limit: int = 10
 ) -> builtins.list[Memory]:
-    """Active, unexpired memories whose summary has every word in `query`, best first."""
-    # Quote each word so punctuation in spoken text can't be read as FTS5 syntax.
-    query = query.replace("\x00", " ")  # FTS5 can't take NUL inside a quoted string
-    match = " ".join('"' + w.replace('"', '""') + '"' for w in query.split())
+    """Active, unexpired memories whose summary has any word in `query`, best first.
+
+    Words of 3 or more characters also match as prefixes, so "Taiwan" finds "Taiwanese".
+    exact requires every word, each as a whole word with no prefix matching.
+    """
+    # Punctuation is dropped, so "what's" can't become the prefix "s"*; quoting keeps words
+    # such as OR from being read as FTS5 syntax.
+    match = (" AND " if exact else " OR ").join(
+        f'"{w}"*' if len(w) >= 3 and not exact else f'"{w}"' for w in re.findall(r"[^\W_]+", query)
+    )
     if not match:
         return []
     sql = f"""SELECT m.* FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid
