@@ -167,9 +167,22 @@ def test_future_expiry_is_still_visible_and_odd_queries_are_safe():
     memory_id = store.save(
         "decision", "Use pytest", sources=[VOICE], expires_at=datetime.now(UTC) + timedelta(days=1)
     )
-    assert [m.id for m in store.search('pytest" OR (')] == []
+    for syntax in ('pytest" OR (', "NOT pytest", "summary:pytest", "NEAR(pytest", "-pytest^*"):
+        assert [m.id for m in store.search(syntax)] == [memory_id]
+    for no_match in ('" OR (', "*", "NOT"):
+        assert store.search(no_match) == []
     assert [m.id for m in store.search("pytest")] == [memory_id]
     assert store.search("   ") == []
+
+
+def test_search_matches_any_word_and_prefixes():
+    tea = store.save("preference", "Likes Taiwanese Professional Tea", sources=[VOICE])
+    food = store.save("preference", "Enjoys Taiwanese food", sources=[VOICE])
+    store.save("fact", "Has a sister", sources=[VOICE])
+
+    for query in ("Taiwan tea", "Taiwan tea zebra", "what's Taiwan's tea"):
+        assert [m.id for m in store.search(query)] == [tea, food]  # more words first
+    assert store.search("Ta") == []  # under 3 letters: whole words only
 
 
 def test_one_active_memory_per_key():

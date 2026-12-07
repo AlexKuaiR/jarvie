@@ -176,6 +176,22 @@ def test_ambiguous_sensitive_query_returns_all_candidates_without_text():
     ]
 
 
+def test_no_match_falls_back_to_recent_non_sensitive_memories():
+    context = greeted()
+    ids = [save(context, f"Likes thing number {i}")["id"] for i in range(21)]
+    save(context, "Takes insulin daily", sensitive=True)
+    for include_sensitive in (False, True):
+        result = call(recall_memory, context, query="zebra", include_sensitive=include_sensitive)
+        assert result["found"] is False and result["no_direct_match"] is True
+        assert result["note"] == (
+            "No direct match. These are recent memories; use one only if it is clearly "
+            "what the user means."
+        )
+        assert [m["id"] for m in result["memories"]] == ids[:0:-1]
+        assert set(result["memories"][0]) == {"id", "revision", "summary"}
+        assert "insulin" not in str(result)
+
+
 def test_blocked_cleanup_is_reported_as_pending(monkeypatch):
     monkeypatch.setattr(store, "forget", lambda memory_id: False)
     result = call(forget_memory, greeted(), id=1)
@@ -231,5 +247,14 @@ def test_bot_registers_tools_and_guidance():
         "credentials, location), ask once whether to mark it sensitive before saving.",
         "Never ask about sensitivity at any other time, including the greeting.",
         "Never bring up a sensitive memory on your own, including in the greeting.",
+        "Never offer to remember anything that sounds sensitive.",
     ]
+    for rule in (
+        "mentions in passing a lasting preference or fact about themselves",
+        "ask in a few words whether to remember it, and save it only if they say yes.",
+        "Don't offer for a one-off request, a hypothetical, or something you already know.",
+        "Offer at most once per topic in a session, and don't offer again after a no.",
+        "Never offer during the greeting.",
+    ):
+        assert rule in text
     assert "Say one only when the user directly asks about it." in text
