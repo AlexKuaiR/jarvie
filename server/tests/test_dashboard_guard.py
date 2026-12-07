@@ -34,7 +34,8 @@ def test_other_host_is_forbidden(host):
 
 @pytest.mark.parametrize("origin", GOOD_ORIGINS)
 def test_allowed_origin_passes(origin):
-    assert make_client().post("/_probe", headers={"origin": origin}).status_code == 200
+    client = make_client(base_url=origin)  # Host and Origin match, as a browser sends them
+    assert client.post("/_probe", headers={"origin": origin}).status_code == 200
 
 
 @pytest.mark.parametrize(
