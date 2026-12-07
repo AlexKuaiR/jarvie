@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block body %}
+{# Memory text is untrusted: rely on auto-escaping and never mark it safe. #}
+{% if memory %}
+<p><a href="/memory">← All memories</a></p>
+<h3>Memory {{ memory.id }} <span class="pill">{{ memory.kind }}</span>{% if memory.sensitive %} <span class="pill bad">sensitive</span>{% endif %}</h3>
+<p class="muted">revision {{ memory.revision }} · scope {{ memory.scope }}{% if memory.key %} · key {{ memory.key }}{% endif %} · updated {{ memory.updated_at.strftime("%Y-%m-%d %H:%M") }} UTC</p>
+{# Always collapsed: the draft may come from a tab where this memory was sensitive. #}
+{% if unsaved is not none %}<details class="card"><summary>Your unsaved text: click to show</summary><pre>{{ unsaved }}</pre></details>{% endif %}
+{% if note %}<div class="flash">{{ note }}</div>{% endif %}
+<form method="post" action="/memory/{{ memory.id }}/edit">
+  <input type="hidden" name="revision" value="{{ form_revision or memory.revision }}">
+  {% if memory.sensitive %}<details><summary>Sensitive memory: click to show</summary>{% endif %}
+  <textarea name="summary" aria-label="summary" required>{{ memory.summary if draft is none else draft }}</textarea>
+  {% if memory.sensitive %}</details>{% endif %}
+  <button class="primary">Save summary</button>
+  <button formaction="/memory/{{ memory.id }}/sensitive" formnovalidate name="sensitive" value="{{ 'false' if memory.sensitive else 'true' }}">{{ 'Unmark sensitive' if memory.sensitive else 'Mark sensitive' }}</button>
+</form>
+
+{% if memory.sensitive %}<details><summary>Sensitive sources and history: click to show</summary>{% endif %}
+<h4>Sources</h4>
+{% for s in memory.sources %}
+<div class="card"><span class="muted">{{ s.origin }} · {{ s.observed_at.strftime("%Y-%m-%d %H:%M") }} UTC</span><pre>{{ s.excerpt }}</pre></div>
+{% endfor %}
+
+<h4>Revision history</h4>
+{% for r in revisions %}
+<div class="card"><span class="muted">replaced by revision {{ r.revision }} · {{ r.change_source }} · {{ r.changed_at[:16] | replace("T", " ") }} UTC</span><pre>{{ r.prior_summary }}</pre></div>
+{% else %}<p class="muted">The summary has not changed.</p>{% endfor %}
+{% if memory.sensitive %}</details>{% endif %}
+
+<h4>Forget</h4>
+<form method="post" action="/memory/{{ memory.id }}/forget">
+  <label><input type="checkbox" name="confirmed" value="yes" required> Permanently delete this memory, its sources and its history</label>
+  <button>Forget</button>
+</form>
+
+{% else %}
+{% if pending %}
+<div class="flash">Forgotten; cleanup pending. Memory {{ pending }} is gone from this page and search, but its text may still be on disk.
+  <form method="post" action="/memory/{{ pending }}/forget" class="inline"><input type="hidden" name="confirmed" value="yes"><button>Retry cleanup</button></form>
+</div>
+{% endif %}
+<form method="get" action="/memory" style="margin-bottom:12px">
+  <input name="q" placeholder="search summaries" aria-label="search" value="{{ f.q }}">
+  <select name="kind" aria-label="kind"><option value="">any kind</option>
+    {% for k in kinds %}<option {{ 'selected' if f.kind == k }}>{{ k }}</option>{% endfor %}</select>
+  <select name="status" aria-label="status">
+    {% for s in ("active", "forgotten") %}<option {{ 'selected' if f.status == s }}>{{ s }}</option>{% endfor %}</select>
+  <select name="sensitive" aria-label="sensitive">
+    {% for value, label in (("", "sensitive or not"), ("yes", "sensitive only"), ("no", "not sensitive")) %}
+    <option value="{{ value }}" {{ 'selected' if f.sensitive == value }}>{{ label }}</option>{% endfor %}</select>
+  <button>Filter</button>
+</form>
+
+{% if f.status == "forgotten" %}
+<table>
+  <tr><th>Memory</th><th>Kind</th><th>Forgotten</th><th></th></tr>
+  {% for m in forgotten %}
+  <tr><td>{{ m.id }}</td><td>{{ m.kind }}</td><td>{{ m.updated_at[:10] }}</td>
+    <td><form method="post" action="/memory/{{ m.id }}/forget" class="inline"><input type="hidden" name="confirmed" value="yes"><button>Run cleanup again</button></form></td></tr>
+  {% else %}<tr><td colspan="4" class="muted">Nothing forgotten.</td></tr>{% endfor %}
+</table>
+{% else %}
+<table>
+  <tr><th>Memory</th><th>Kind</th><th>Updated</th><th></th></tr>
+  {% for m in items %}
+  <tr>
+    <td>{% if m.sensitive %}<details><summary>Sensitive memory: click to show</summary>{{ m.summary }}</details>{% else %}{{ m.summary }}{% endif %}</td>
+    <td>{{ m.kind }}</td>
+    <td>{{ m.updated_at.strftime("%Y-%m-%d") }}</td>
+    <td><a href="/memory/{{ m.id }}">Inspect</a></td>
+  </tr>
+  {% else %}<tr><td colspan="4" class="muted">No memories match.</td></tr>{% endfor %}
+</table>
+{% endif %}
+<form method="post" action="/memory/export" style="margin-top:12px">
+  <button>Export active memories (JSON, includes sensitive)</button>
+</form>
+{% endif %}
+{% endblock %}

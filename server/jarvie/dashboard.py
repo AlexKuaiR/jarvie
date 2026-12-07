@@ -206,6 +206,7 @@ def add_cross_site_guard(app: FastAPI, allowed_hosts: tuple[str, ...]) -> None:
 
 def create_app(allowed_hosts: tuple[str, ...] = DEFAULT_ALLOWED_HOSTS) -> FastAPI:
     from .career import web as career_web
+    from .memory import web as memory_web
     from .outreach import web as outreach_web
 
     NAV.clear()
@@ -220,6 +221,7 @@ def create_app(allowed_hosts: tuple[str, ...] = DEFAULT_ALLOWED_HOSTS) -> FastAP
 
     add_brief_and_job_routes(app)
     outreach_web.add_routes(app)
+    memory_web.add_routes(app)
     return app
 
 
