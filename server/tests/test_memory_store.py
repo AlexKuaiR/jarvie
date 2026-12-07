@@ -1,0 +1,203 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from jarvie import db
+from jarvie.memory import store
+from jarvie.memory.store import (
+    MemoryConflict,
+    MemoryForgotten,
+    MemoryNotFound,
+    Source,
+)
+
+VOICE = Source("voice", "I always fly aisle seats")
+PAST = datetime(2020, 1, 1, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _db(temp_db):
+    return temp_db
+
+
+def _sql(query, *args):
+    with store._read() as conn:
+        return conn.execute(query, args).fetchall()
+
+
+def _counts():
+    return [
+        _sql(f"SELECT COUNT(*) FROM {t}")[0][0]
+        for t in ("memories", "memory_sources", "memory_revisions", "memories_fts")
+    ]
+
+
+def test_saved_memory_survives_reopening_the_database():
+    memory_id = store.save("preference", "Prefers aisle seats", sources=[VOICE], key="seat")
+    # Every call opens a fresh connection; also reopen the file from scratch.
+    conn = db.connect()
+    conn.close()
+    m = store.get(memory_id)
+    assert (m.summary, m.kind, m.scope, m.revision, m.status) == (
+        "Prefers aisle seats",
+        "preference",
+        "global",
+        1,
+        "active",
+    )
+    assert m.sources[0].excerpt == "I always fly aisle seats"
+    assert [x.id for x in store.list()] == [memory_id]
+
+
+def test_stale_revision_raises_conflict_and_changes_nothing():
+    memory_id = store.save("fact", "Lives in Boston", sources=[VOICE])
+    assert store.correct(memory_id, "Lives in Newton", expected_revision=1, source=VOICE) == 2
+    before = (store.get(memory_id), _counts())
+    with pytest.raises(MemoryConflict):
+        store.correct(memory_id, "Lives in Austin", expected_revision=1, source=VOICE)
+    with pytest.raises(MemoryConflict):
+        store.set_sensitive(memory_id, True, expected_revision=1)
+    assert (store.get(memory_id), _counts()) == before
+    assert before[0].summary == "Lives in Newton" and before[0].revision == 2
+
+
+def test_correct_writes_revision_row_and_source():
+    memory_id = store.save("fact", "Lives in Boston", sources=[VOICE])
+    store.correct(
+        memory_id, "Lives in Newton", expected_revision=1, source=Source("dashboard", "I moved")
+    )
+    rows = _sql("SELECT revision, prior_summary, change_source FROM memory_revisions")
+    assert [tuple(r) for r in rows] == [(2, "Lives in Boston", "dashboard")]
+    assert [s.origin for s in store.get(memory_id).sources] == ["voice", "dashboard"]
+
+
+def test_forget_leaves_no_text_anywhere():
+    memory_id = store.save(
+        "fact", "Allergic to zorblax", sources=[Source("voice", "zorblax makes me sick")]
+    )
+    store.correct(
+        memory_id,
+        "Allergic to quuxberry",
+        expected_revision=1,
+        source=Source("voice", "quuxberry, not zorblax"),
+    )
+    keep = store.save("fact", "Likes tea", sources=[VOICE])
+    store.forget(memory_id)
+
+    dump = " ".join(
+        str(tuple(r))
+        for t in ("memories", "memory_sources", "memory_revisions", "memories_fts")
+        for r in _sql(
+            f"SELECT * FROM {t} WHERE {'memory_id' if t in ('memory_sources', 'memory_revisions') else 'rowid'} = ?",
+            memory_id,
+        )
+    )
+    assert "zorblax" not in dump and "quuxberry" not in dump
+    assert _sql("SELECT status, summary FROM memories WHERE id = ?", memory_id)[0][:] == (
+        "forgotten",
+        "",
+    )
+    assert _sql("SELECT COUNT(*) FROM memory_sources WHERE memory_id = ?", memory_id)[0][0] == 0
+    assert (
+        _sql("SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH 'quuxberry OR zorblax'")[
+            0
+        ][0]
+        == 0
+    )
+    assert store.search("quuxberry") == [] and [m.id for m in store.search("tea")] == [keep]
+    with pytest.raises(MemoryForgotten):
+        store.get(memory_id)
+    with pytest.raises(MemoryForgotten):
+        store.correct(memory_id, "x", expected_revision=2, source=VOICE)
+    store.forget(memory_id)  # idempotent
+    with pytest.raises(MemoryNotFound):
+        store.get(9999)
+
+
+def test_failure_mid_mutation_rolls_back(monkeypatch):
+    def boom(*args):
+        raise RuntimeError("disk on fire")
+
+    # context() so undoing the patch doesn't also undo the temp_db fixture's patch
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_add_sources", boom)
+        with pytest.raises(RuntimeError):
+            store.save("fact", "Lives in Boston", sources=[VOICE])
+    assert _counts() == [0, 0, 0, 0]
+
+    memory_id = store.save("fact", "Lives in Boston", sources=[VOICE])
+    before = (store.get(memory_id), _counts())
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_add_sources", boom)
+        with pytest.raises(RuntimeError):
+            store.correct(memory_id, "Lives in Newton", expected_revision=1, source=VOICE)
+    assert (store.get(memory_id), _counts()) == before
+    assert [m.id for m in store.search("Boston")] == [memory_id]
+    assert store.search("Newton") == []
+
+
+def test_search_hides_forgotten_superseded_expired_and_sensitive():
+    live = store.save("fact", "Cat named Miso", sources=[VOICE])
+    old = store.save("fact", "Dog named Rex", sources=[VOICE])
+    store.correct(old, "Dog named Max", expected_revision=1, source=VOICE)
+    gone = store.save("fact", "Bird named Kiwi", sources=[VOICE])
+    store.forget(gone)
+    store.save("fact", "Fish named Bubbles", sources=[VOICE], expires_at=PAST)
+    secret = store.save("fact", "Cat medication is zyrtec", sources=[VOICE], sensitive=True)
+
+    assert [m.id for m in store.search("named")] == [live, old]
+    assert (
+        store.search("Rex") == [] and store.search("Kiwi") == [] and store.search("Bubbles") == []
+    )
+    assert [m.id for m in store.search("cat")] == [live]
+    assert {m.id for m in store.search("cat", include_sensitive=True)} == {live, secret}
+    assert secret not in [m.id for m in store.list()]
+    assert secret in [m.id for m in store.list(include_sensitive=True)]
+    with pytest.raises(MemoryNotFound):
+        store.get(_sql("SELECT id FROM memories WHERE summary LIKE 'Fish%'")[0][0])
+
+    store.set_sensitive(live, True, expected_revision=1)
+    assert store.search("Miso") == []
+
+
+def test_future_expiry_is_still_visible_and_odd_queries_are_safe():
+    memory_id = store.save(
+        "decision", "Use pytest", sources=[VOICE], expires_at=datetime.now(UTC) + timedelta(days=1)
+    )
+    assert [m.id for m in store.search('pytest" OR (')] == []
+    assert [m.id for m in store.search("pytest")] == [memory_id]
+    assert store.search("   ") == []
+
+
+def test_one_active_memory_per_key():
+    first = store.save("fact", "Name is Alex", sources=[VOICE], key="name")
+    with pytest.raises(MemoryConflict):
+        store.save("fact", "Name is Al", sources=[VOICE], key="name")
+    assert _counts()[0] == 1
+    store.forget(first)
+    store.save("fact", "Name is Al", sources=[VOICE], key="name")
+
+
+def test_legacy_facts_table_is_untouched():
+    with db.connect() as conn:
+        conn.execute("CREATE TABLE facts (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+        conn.execute("INSERT INTO facts (key, value) VALUES ('existing', 'keep me')")
+    memory_id = store.save("fact", "Likes tea", sources=[VOICE])
+    store.correct(memory_id, "Likes coffee", expected_revision=1, source=VOICE)
+    store.forget(memory_id)
+    with db.connect() as conn:
+        assert [tuple(r) for r in conn.execute("SELECT key, value, updated_at FROM facts")] == [
+            ("existing", "keep me", None)
+        ]
+
+
+def test_input_validation():
+    with pytest.raises(ValueError):
+        store.save("opinion", "x", sources=[VOICE])
+    with pytest.raises(ValueError):
+        store.save("fact", "x", sources=[])
+    with pytest.raises(ValueError):
+        store.save("fact", "x", sources=[Source("email", "hi")])
+    with pytest.raises(ValueError):
+        store.save("fact", "x", sources=[VOICE], expires_at=datetime(2030, 1, 1))
+    assert _counts() == [0, 0, 0, 0]
