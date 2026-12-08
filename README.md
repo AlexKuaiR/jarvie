@@ -23,6 +23,12 @@ includes a **literature graph** built from your Zotero library and its citations
 - **Daily briefing** combines Google Calendar events, personal deadlines, deadlines for postings
   marked interested, and recent background jobs. Ask Jarvie for your daily briefing or open
   **Agenda** at `http://localhost:7861/agenda` in the local dashboard.
+- **Memory across sessions**: say "remember…" and Jarvie saves a short summary in the local
+  database; you can ask about it, correct it, or have it forgotten by voice. A few preferences and
+  facts are loaded at startup as background, and Jarvie may offer once to remember a lasting
+  preference you mention in passing. Memories marked sensitive are never volunteered, only said
+  when you ask directly. Saved search preferences prefill job-search briefs. Review, edit, and
+  forget memories at `http://localhost:7861/memory`.
 
 ## Roadmap
 
@@ -110,7 +116,7 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11+.
    ```
    Say "Jarvie" to start talking.
 
-Local data (the deadlines database and Google credentials) lives in `~/jarvie-data/`, outside the
+Local data (the database of deadlines and memories, and Google credentials) lives in `~/jarvie-data/`, outside the
 repo.
 
 For contributor checks, Docker, and Serena, see [Local development setup](docs/development.md).
@@ -146,6 +152,10 @@ server/.venv/bin/ruff check server            # lint (import order)
 server/.venv/bin/ruff format server           # format
 ```
 
+To check memory behavior against the real model without speech services, run
+`uv run python -m jarvie.memory.live_eval` from `server/`. It calls OpenAI with your key and uses
+throwaway databases; it isn't part of pytest.
+
 `CLAUDE.md` holds the project conventions for working on this repo with Claude Code.
 
 ## Project structure
@@ -161,6 +171,7 @@ server/.venv/bin/ruff format server           # format
     │   ├── deadlines.py     # Deadline tracking (add/list/update/mute/complete)
     │   ├── db.py            # SQLite schema and connection
     │   ├── config.py        # Timezone and ~/jarvie-data paths
+    │   ├── memory/          # Memory store, voice tools, dashboard page, live eval
     │   ├── usage/           # Usage bars on the voice client page
     │   └── tools.py         # Tools the LLM can call
     ├── tests/               # pytest suite
