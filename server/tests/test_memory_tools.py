@@ -1,4 +1,3 @@
-import ast
 import asyncio
 import re
 import threading
@@ -130,18 +129,30 @@ def test_direct_ask_returns_sensitive_summary_only_with_a_query():
         assert "error" in refused and "insulin" not in str(refused).lower()
 
 
-def test_sensitive_text_needs_every_query_word():
+def test_sensitive_text_unlocks_only_the_clear_best_match():
     context = greeted()
     insulin = save(context, "Insulin dose is 10 units", sensitive=True)["id"]
     save(context, "Antidepressant dose was reduced", sensitive=True)
 
-    result = call(recall_memory, context, query="insulin dose", include_sensitive=True)
-    assert [m["id"] for m in result["memories"] if "summary" in m] == [insulin]
-    assert "Antidepressant" not in str(result) and "note" not in result
+    # Spoken extras ("whats my", "right now") don't block the match.
+    for query in ("insulin dose", "whats my insulin dose right now"):
+        result = call(recall_memory, context, query=query, include_sensitive=True)
+        assert [m["id"] for m in result["memories"] if "summary" in m] == [insulin]
+        assert "Antidepressant" not in str(result) and "note" not in result
 
-    result = call(recall_memory, context, query="my insulin dose", include_sensitive=True)
+    # One shared generic word is not enough.
+    result = call(recall_memory, context, query="dose change", include_sensitive=True)
     assert not any("summary" in m for m in result["memories"])
-    assert "only the distinctive words" in result["note"]
+    assert "Do not guess" in result["note"]
+
+
+def test_tied_sensitive_matches_stay_withheld():
+    context = greeted()
+    save(context, "Insulin dose is 10 units", sensitive=True)
+    save(context, "Insulin dose was 5 units last year", sensitive=True)
+    result = call(recall_memory, context, query="insulin dose", include_sensitive=True)
+    assert not any("summary" in m for m in result["memories"])
+    assert "which one" in result["note"] and "units" not in str(result)
 
 
 def test_sensitive_text_is_never_unlocked_by_prefix():
@@ -261,16 +272,10 @@ def test_bot_registers_tools_and_guidance():
     source = (Path(__file__).parents[1] / "bot.py").read_text()
     assert "*MEMORY_TOOLS" in source
     assert LLMContext(messages=[], tools=MEMORY_TOOLS).tools
-    [prompt] = [
-        node.value
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.keyword) and node.arg == "system_instruction"
-    ]
-    text = "".join(
-        n.value
-        for n in ast.walk(prompt)
-        if isinstance(n, ast.Constant) and isinstance(n.value, str)
-    )
+    import bot  # safe: conftest stubs load_dotenv, so no .env is read
+
+    assert "system_instruction=system_instruction(today)" in source
+    text = bot.system_instruction("Monday, January 5, 2026")
     assert "say the saved summary in one short line" in text
     # A field test read "Remember how I liked…" as a save and denied having past sessions.
     assert "call recall_memory before asking them to repeat it" in text
@@ -282,12 +287,14 @@ def test_bot_registers_tools_and_guidance():
         "credentials, location), ask once whether to mark it sensitive before saving.",
         "Never ask about sensitivity at any other time, including the greeting.",
         "Never bring up a sensitive memory on your own, including in the greeting.",
-        "Never offer to remember anything that sounds sensitive.",
     ]
     for rule in (
         "mentions in passing a lasting preference or fact about themselves",
-        "ask in a few words whether to remember it, and save it only if they say yes.",
-        "Don't offer for a one-off request, a hypothetical, or something you already know.",
+        "('I hate early meetings')",
+        "asking in a few words whether to remember it, and save it only if they say yes.",
+        "Don't offer for a one-off event, a hypothetical, or something you already know.",
+        "Never offer to remember anything about health, medication, finances, "
+        "relationships, credentials, or location.",
         "Offer at most once per topic in a session, and don't offer again after a no.",
         "Never offer during the greeting.",
     ):

@@ -185,11 +185,10 @@ def test_search_matches_any_word_and_prefixes():
     assert store.search("Ta") == []  # under 3 letters: whole words only
 
 
-def test_exact_search_matches_whole_words_only():
+def test_search_matches_prefixes_across_similar_words():
+    # recall_memory relies on this being loose and does its own whole-word check.
     hiv = store.save("fact", "HIV test was negative", sources=[VOICE])
     hives = store.save("fact", "Hives testing confirmed a shellfish allergy", sources=[VOICE])
-
-    assert [m.id for m in store.search("hiv test", exact=True)] == [hiv]
     assert {m.id for m in store.search("hiv test")} == {hiv, hives}
 
 
