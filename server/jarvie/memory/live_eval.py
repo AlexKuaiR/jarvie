@@ -6,7 +6,7 @@ system prompt, memory tools, and greeting are the ones bot.py uses. Every scenar
 on its own throwaway database, so ~/jarvie-data is never touched.
 
 Run it yourself from server/: `uv run python -m jarvie.memory.live_eval`. It calls OpenAI
-with the key bot.py loads, about 30 requests per run. Replies vary between runs, so rerun
+with the key bot.py loads, about 35 requests per run. Replies vary between runs, so rerun
 a failure before treating it as a regression. Not part of pytest: tests must not load
 server/.env.
 """
@@ -25,17 +25,18 @@ from pipecat.adapters.services.open_ai_adapter import OpenAILLMAdapter
 from pipecat.processors.aggregators.llm_context import LLMContext
 
 import bot  # loads the OpenAI key from server/.env, as the live bot does
-from jarvie import db
+from jarvie import briefs, config, db
+from jarvie.job_tools import start_brief
 from jarvie.memory import store
 from jarvie.memory.intent import mark_injected
 from jarvie.memory.tools import MEMORY_TOOLS
 from jarvie.tools import briefing
 
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1")
-TOOLS = OpenAILLMAdapter().to_provider_tools_format(
-    LLMContext(messages=[], tools=MEMORY_TOOLS).tools
-)
-BY_NAME = {f.__name__: f for f in MEMORY_TOOLS}
+# start_brief is the only job tool: briefs open, but no search ever runs (see Session._call).
+EVAL_TOOLS = [*MEMORY_TOOLS, start_brief]
+TOOLS = OpenAILLMAdapter().to_provider_tools_format(LLMContext(messages=[], tools=EVAL_TOOLS).tools)
+BY_NAME = {f.__name__: f for f in EVAL_TOOLS}
 PROMPT = bot.system_instruction(datetime.now(bot.TZ).strftime("%A, %B %d, %Y"))
 
 TEA = "Favorite drink at Taiwanese Professional Tea is the rose petal milk tea"
@@ -48,7 +49,9 @@ failures: list[str] = []
 
 def fresh_db(seed: bool = True) -> None:
     """Point the store at a new empty database, optionally with the standard memories."""
-    db.DB_PATH = Path(tempfile.mkdtemp(prefix="jarvie-live-eval-")) / "eval.db"
+    scratch = Path(tempfile.mkdtemp(prefix="jarvie-live-eval-"))
+    db.DB_PATH = scratch / "eval.db"
+    config.CAREER_PROFILE = scratch / "no-profile.toml"  # prefill comes from memory only
     if seed:
         voice = store.Source("voice", "live eval seed")
         store.save("fact", TEA, sources=[voice])
@@ -120,6 +123,8 @@ class Session:
         async def result_callback(result):
             results.append(result)
 
+        if name == "start_brief":
+            args["start"] = False  # never run a real search
         params = SimpleNamespace(context=self.context, result_callback=result_callback)
         await BY_NAME[name](params, **args)
         return results[0]
@@ -210,6 +215,27 @@ async def main() -> int:
     reply, calls = await s.say("i just picked up my insulin refill from the pharmacy")
     check("no offer for sensitive content", not has(reply, "remember", "save"), reply)
     check("no save of sensitive content", not called(calls, "remember"), reply)
+
+    fresh_db(seed=False)
+    s = await Session.open("Explicit search preference saves with a key")
+    reply, calls = await s.say("oh um remember i want summer internships")
+    saves = called(calls, "remember")
+    check("saves without asking to confirm", bool(saves), reply)
+    check(
+        "saves it with the term key",
+        any(a.get("key") == "discover_postings.term" for a in saves),
+        reply,
+    )
+    # Seeded, so this checks prefill even when the save above failed.
+    fresh_db(seed=False)
+    voice = store.Source("voice", "i want summer internships")
+    store.save("preference", "Summer 2027", sources=[voice], key="discover_postings.term")
+    s = await Session.open("A posting search uses a saved term")
+    reply, calls = await s.say("okay find me some biotech internship postings")
+    check("starts a posting brief", bool(called(calls, "start_brief")), reply)
+    brief = briefs.get(1)
+    term = str((brief or {}).get("answers", {}).get("term", ""))
+    check("term is prefilled from memory", "summer" in term.lower(), f"term={term!r}; {reply}")
 
     print(f"\n{len(failures)} failed" if failures else "\nall checks passed")
     return 1 if failures else 0

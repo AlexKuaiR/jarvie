@@ -95,3 +95,38 @@ def test_direct_question_unlocks_only_that_memory(heard):
 
 def test_sensitive_text_stays_locked_without_the_flag():
     assert "negative" not in str(recall("hiv test")).lower()
+
+
+# The remember docstring asks the model for the bare answer ("Summer 2027"); these are the
+# spoken-but-clean forms it tends to produce, and each must prefill a brief.
+@pytest.mark.parametrize(
+    ("kind", "question", "said", "expected"),
+    [
+        ("discover_postings", "term", "summer twenty twenty seven", "summer twenty twenty seven"),
+        ("discover_postings", "include_companies", "Merck and Genentech", ["Merck", "Genentech"]),
+        ("discover_postings", "min_prestige", "4", 4),
+        (
+            "find_contacts",
+            "roles",
+            "recruiters and hiring managers",
+            ["recruiters", "hiring managers"],
+        ),
+        ("find_contacts", "schools", "no preference", []),
+    ],
+)
+def test_spoken_search_preferences_prefill(kind, question, said, expected, monkeypatch, tmp_path):
+    from jarvie import config, job_tools
+
+    monkeypatch.setattr(config, "CAREER_PROFILE", tmp_path / "none.toml")
+    store.save("preference", said, sources=[store.Source("voice", said)], key=f"{kind}.{question}")
+    assert job_tools._brief_prefill(kind)[question] == expected
+
+
+def test_unusable_spoken_number_is_skipped_not_fatal(monkeypatch, tmp_path):
+    # "four" is not a number the brief accepts, so prefill leaves the question to be asked.
+    from jarvie import config, job_tools
+
+    monkeypatch.setattr(config, "CAREER_PROFILE", tmp_path / "none.toml")
+    key = "discover_postings.min_prestige"
+    store.save("preference", "four", sources=[store.Source("voice", "four")], key=key)
+    assert "min_prestige" not in job_tools._brief_prefill("discover_postings")

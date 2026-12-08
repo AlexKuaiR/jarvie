@@ -287,14 +287,21 @@ def test_bot_registers_tools_and_guidance():
         "credentials, location), ask once whether to mark it sensitive before saving.",
         "Never ask about sensitivity at any other time, including the greeting.",
         "Never bring up a sensitive memory on your own, including in the greeting.",
+        # A live eval run asked to mark an already-saved memory when asked about it.
+        "When they do, call recall_memory with include_sensitive and their words, then "
+        "answer; it is already saved, so don't ask about marking it sensitive.",
+        # A live eval run offered to remember an insulin refill and mark it sensitive.
+        "Never offer to remember anything about health, medication, finances, "
+        "relationships, credentials, or location; for those, just reply, without "
+        "mentioning remembering or sensitivity.",
     ]
     for rule in (
-        "mentions in passing a lasting preference or fact about themselves",
+        "mentions in passing, without asking you to remember it, a lasting preference",
+        "When they ask you to remember something, save it right away; don't ask them to "
+        "confirm first.",
         "('I hate early meetings')",
         "asking in a few words whether to remember it, and save it only if they say yes.",
         "Don't offer for a one-off event, a hypothetical, or something you already know.",
-        "Never offer to remember anything about health, medication, finances, "
-        "relationships, credentials, or location.",
         "Offer at most once per topic in a session, and don't offer again after a no.",
         "Never offer during the greeting.",
     ):

@@ -73,3 +73,26 @@ def test_fresh_db_never_uses_the_real_database(seed, monkeypatch):
     live_eval.fresh_db(seed=seed)
     assert db.DB_PATH != real
     assert len(store.list(include_sensitive=True)) == (3 if seed else 0)
+
+
+def test_start_brief_never_runs_a_search(temp_db, monkeypatch):
+    seen = []
+
+    async def recording_start_brief(params, **args):
+        seen.append(args)
+        await params.result_callback({"brief_id": 1})
+
+    fake = FakeClient(
+        text("Hi."),
+        tool_call("start_brief", kind="find_contacts", answers={"roles": "recruiters"}, start=True),
+        text("Started."),
+    )
+    monkeypatch.setattr(live_eval, "client", fake, raising=False)
+    monkeypatch.setitem(live_eval.BY_NAME, "start_brief", recording_start_brief)
+
+    async def run():
+        session = await live_eval.Session.open("guard")
+        return await session.say("find recruiters and start it")
+
+    asyncio.run(run())
+    assert [a["start"] for a in seen] == [False]
