@@ -5,30 +5,76 @@ these tools serve both: a brief started by voice can be finished by typing, and 
 dashboard edits the same brief in the database.
 """
 
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
+
 from pipecat.services.llm_service import FunctionCallParams
 
-from . import briefs, jobs
+from . import briefs, config, jobs
+from .memory import store as memory_store
+
+# The only (brief kind, question) pairs a memory may fill: descriptive preferences, never
+# consent, spending or volume choices. A memory's key is "<kind>.<question>".
+PREFILL_ALLOWED = (
+    ("discover_postings", "term"),
+    ("discover_postings", "min_prestige"),
+    ("discover_postings", "include_companies"),
+    ("discover_postings", "exclude_companies"),
+    ("discover_postings", "notes"),
+    ("find_contacts", "roles"),
+    ("find_contacts", "schools"),
+    ("find_contacts", "purpose"),
+)
+PREFILL_KEYS = tuple(f"{kind}.{question}" for kind, question in PREFILL_ALLOWED)
+
+
+def _remembered(kind: str) -> dict:
+    """Allowlisted answers from non-sensitive memories, skipping any that don't fit."""
+    summaries = {m.key: m.summary for m in memory_store.list() if m.key}  # list() omits sensitive
+    found = {}
+    for question in briefs.QUESTIONS.get(kind, ()):
+        summary = summaries.get(f"{kind}.{question.key}")
+        if (kind, question.key) not in PREFILL_ALLOWED or summary is None:
+            continue
+        try:
+            value = briefs._coerce(question, summary)
+        except briefs.BriefError:
+            continue  # a bad memory must not stop the brief from opening
+        # [] is a real answer ("no preference"), unless only a company description was dropped.
+        if not (value == [] and question.type == "names" and briefs.company_names(summary)[1]):
+            found[question.key] = value
+    return found
 
 
 def _brief_prefill(kind: str) -> dict:
-    """Answers already known from your career profile, so Jarvie doesn't re-ask them."""
+    """Answers already known from your career profile or memories, so Jarvie doesn't re-ask."""
     from .career import profile  # imported here so outreach works without a profile
 
+    remembered = _remembered(kind)
     try:
-        p = profile.load()
-    except profile.ProfileError:
-        return {}
+        # Read once, so the values and the "did you set it" check below can't disagree.
+        text = config.CAREER_PROFILE.read_text()
+        snapshot = SimpleNamespace(exists=lambda: True, read_text=lambda: text)
+        p = profile.load(cast(Path, snapshot))
+    except (FileNotFoundError, profile.ProfileError):
+        return remembered
     if kind == "find_contacts":
         # Only worth asking which resume to use when there's more than one.
-        return {"resume": ""} if len(p.resumes) == 1 else {}
+        return {**remembered, **({"resume": ""} if len(p.resumes) == 1 else {})}
     if kind != "discover_postings":
-        return {}
+        return remembered
+    # load() reports 1 when the file has no min_prestige, so ask the file whether you set it.
+    if "min_prestige" in tomllib.loads(text):
+        remembered.pop("min_prestige", None)
     return {
         "kinds": p.kinds,
         "fields": p.fields,
         "locations": p.locations,
         "paid_only": p.paid_only,
         "min_prestige": p.min_prestige,
+        **remembered,
     }
 
 
@@ -49,7 +95,7 @@ async def start_brief(
     ai_score (how many results AI scores: none, a number, or all). Answering no and
     none makes a free search that uses only the job boards.
 
-    Answers from the user's profile are pre-filled, but they are only defaults: pass
+    Answers from the user's profile and remembered preferences are pre-filled, but they are only defaults: pass
     everything the user already said in their request as answers, which replaces them
     (e.g. "find me five paid biotech internships" -> {"fields": "biotech",
     "max_results": 5, "paid_only": "yes"}). Read the remaining pre-filled answers back

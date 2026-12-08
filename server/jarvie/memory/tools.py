@@ -11,6 +11,7 @@ import re
 
 from pipecat.services.llm_service import FunctionCallParams
 
+from ..job_tools import PREFILL_KEYS
 from . import store
 from .intent import mark_saved, user_turns_since_last_save
 
@@ -19,7 +20,9 @@ def _voice_source(turns: list[str]) -> store.Source:
     return store.Source("voice", "\n".join(turns))
 
 
-async def remember(params: FunctionCallParams, summary: str, kind: str, sensitive: bool):
+async def remember(
+    params: FunctionCallParams, summary: str, kind: str, sensitive: bool, key: str | None = None
+):
     """Save a memory about the user. Only call this when they ask you to remember something.
 
     If the content sounds sensitive (health, finances, relationships, credentials,
@@ -29,7 +32,19 @@ async def remember(params: FunctionCallParams, summary: str, kind: str, sensitiv
         summary: A concise summary that adds nothing the user did not say.
         kind: "preference", "fact", or "decision".
         sensitive: True if the user wants it marked sensitive.
+        key: Only for a standing search preference that should pre-fill future searches:
+            "discover_postings.term", "discover_postings.min_prestige",
+            "discover_postings.include_companies", "discover_postings.exclude_companies",
+            "discover_postings.notes", "find_contacts.roles", "find_contacts.schools" or
+            "find_contacts.purpose". With a key, summary is only the answer itself, e.g.
+            "Summer 2027", "4" or "Merck, Genentech". Otherwise leave it out.
     """
+    key = key or None
+    if key and key not in PREFILL_KEYS:
+        await params.result_callback(
+            {"saved": False, "error": f"key must be one of {PREFILL_KEYS}, or left out."}
+        )
+        return
     turns = user_turns_since_last_save(params.context)
     if not turns:
         await params.result_callback(
@@ -41,8 +56,26 @@ async def remember(params: FunctionCallParams, summary: str, kind: str, sensitiv
         return
     try:
         memory_id = store.save(
-            kind, summary, sources=[_voice_source(turns)], sensitive=bool(sensitive)
+            kind, summary, sources=[_voice_source(turns)], sensitive=bool(sensitive), key=key
         )
+    except store.MemoryConflict:
+        old = next((m for m in store.list(include_sensitive=True) if m.key == key), None)
+        revision = old.revision if old else 0
+        # correct_memory keeps the flag, so raise it before private text can replace this one.
+        if old and sensitive and not old.sensitive:
+            try:
+                revision = store.set_sensitive(old.id, True, expected_revision=revision)
+            except store.MemoryError as e:
+                await params.result_callback({"saved": False, "error": str(e)})
+                return
+        await params.result_callback(
+            {
+                "saved": False,
+                "error": "A memory already has this key. Change it with correct_memory.",
+                **({"id": old.id, "revision": revision} if old else {}),
+            }
+        )
+        return
     except (store.MemoryError, ValueError) as e:
         await params.result_callback({"saved": False, "error": str(e)})
         return
@@ -124,6 +157,8 @@ async def recall_memory(params: FunctionCallParams, query: str, include_sensitiv
             memory["sensitive"] = True
         if not m.sensitive or m.id in unlocked:
             memory["summary"] = m.summary
+            if m.key:
+                memory["key"] = m.key
         memories.append(memory)
     result: dict = {"found": bool(found), "memories": memories}
     if not include_sensitive and any(m.sensitive for m in found):
@@ -150,7 +185,7 @@ async def correct_memory(
     """Replace a saved memory's summary when the user corrects it.
 
     Use the id and revision from recall_memory. If it is unclear which memory they mean,
-    ask first.
+    ask first. For a memory with a key, new_summary is only the answer itself.
 
     Args:
         id: The memory's id.
