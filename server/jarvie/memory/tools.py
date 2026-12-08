@@ -60,11 +60,19 @@ async def remember(
         )
     except store.MemoryConflict:
         old = next((m for m in store.list(include_sensitive=True) if m.key == key), None)
+        revision = old.revision if old else 0
+        # correct_memory keeps the flag, so raise it before private text can replace this one.
+        if old and sensitive and not old.sensitive:
+            try:
+                revision = store.set_sensitive(old.id, True, expected_revision=revision)
+            except store.MemoryError as e:
+                await params.result_callback({"saved": False, "error": str(e)})
+                return
         await params.result_callback(
             {
                 "saved": False,
                 "error": "A memory already has this key. Change it with correct_memory.",
-                **({"id": old.id, "revision": old.revision} if old else {}),
+                **({"id": old.id, "revision": revision} if old else {}),
             }
         )
         return

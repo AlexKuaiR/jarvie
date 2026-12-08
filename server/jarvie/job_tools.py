@@ -6,6 +6,9 @@ dashboard edits the same brief in the database.
 """
 
 import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 from pipecat.services.llm_service import FunctionCallParams
 
@@ -39,7 +42,8 @@ def _remembered(kind: str) -> dict:
             value = briefs._coerce(question, summary)
         except briefs.BriefError:
             continue  # a bad memory must not stop the brief from opening
-        if value not in ("", []):  # nothing usable, so leave the question to be asked
+        # [] is a real answer ("no preference"), unless only a company description was dropped.
+        if not (value == [] and question.type == "names" and briefs.company_names(summary)[1]):
             found[question.key] = value
     return found
 
@@ -50,8 +54,11 @@ def _brief_prefill(kind: str) -> dict:
 
     remembered = _remembered(kind)
     try:
-        p = profile.load()
-    except profile.ProfileError:
+        # Read once, so the values and the "did you set it" check below can't disagree.
+        text = config.CAREER_PROFILE.read_text()
+        snapshot = SimpleNamespace(exists=lambda: True, read_text=lambda: text)
+        p = profile.load(cast(Path, snapshot))
+    except (FileNotFoundError, profile.ProfileError):
         return remembered
     if kind == "find_contacts":
         # Only worth asking which resume to use when there's more than one.
@@ -59,7 +66,7 @@ def _brief_prefill(kind: str) -> dict:
     if kind != "discover_postings":
         return remembered
     # load() reports 1 when the file has no min_prestige, so ask the file whether you set it.
-    if "min_prestige" in tomllib.loads(config.CAREER_PROFILE.read_text()):
+    if "min_prestige" in tomllib.loads(text):
         remembered.pop("min_prestige", None)
     return {
         "kinds": p.kinds,

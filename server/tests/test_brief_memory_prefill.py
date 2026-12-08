@@ -7,9 +7,10 @@ from test_career_phase1 import write_profile
 from test_memory_tools import call, greeted, say
 
 from jarvie import briefs, config, job_tools
+from jarvie.career import profile
 from jarvie.dashboard import create_app
 from jarvie.memory import store
-from jarvie.memory.tools import recall_memory, remember
+from jarvie.memory.tools import correct_memory, recall_memory, remember
 
 pytestmark = pytest.mark.usefixtures("temp_db")
 
@@ -82,6 +83,42 @@ def test_profile_value_wins(tmp_path, monkeypatch, line, expected):
     monkeypatch.setattr(config, "CAREER_PROFILE", path)
     keep("discover_postings.min_prestige", "4")
     assert job_tools._brief_prefill("discover_postings")["min_prestige"] == expected
+
+
+@pytest.mark.parametrize("start", [by_voice, by_dashboard])
+def test_remembered_no_preference_counts_as_answered(start):
+    keep("find_contacts.schools", "no preference")
+    keep("find_contacts.roles", "recruiter")
+    assert start("find_contacts")["answers"] == {"roles": ["recruiter"], "schools": []}
+
+
+def test_sensitive_replacement_never_prefills():
+    old = keep("discover_postings.notes", "remote teams")
+    context = greeted()
+    say(context, "Remember privately: near my clinic.")
+    args = {"summary": "near my clinic", "kind": "preference", "key": "discover_postings.notes"}
+    refused = call(remember, context, sensitive=True, **args)
+    assert (refused["saved"], refused["id"], refused["revision"]) == (False, old, 2)
+    call(correct_memory, context, id=old, new_summary="near my clinic", expected_revision=2)
+    assert store.get(old).summary == "near my clinic"
+    assert job_tools._brief_prefill("discover_postings") == {}
+
+
+def test_profile_saved_mid_prefill_uses_one_version(tmp_path, monkeypatch):
+    path = write_profile(tmp_path)
+    kept = [x for x in path.read_text().splitlines() if not x.startswith("min_prestige")]
+    path.write_text("\n".join(kept))
+    monkeypatch.setattr(config, "CAREER_PROFILE", path)
+    keep("discover_postings.min_prestige", "4")
+    load = profile.load
+
+    def load_then_edit(*args):
+        loaded = load(*args)
+        path.write_text("min_prestige = 2\n" + path.read_text())
+        return loaded
+
+    monkeypatch.setattr(profile, "load", load_then_edit)
+    assert job_tools._brief_prefill("discover_postings")["min_prestige"] == 4
 
 
 def test_remember_with_key():
