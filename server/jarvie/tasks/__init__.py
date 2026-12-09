@@ -4,6 +4,8 @@ from .store import (
     KINDS,
     STATUSES,
     TASKS_SCHEMA,
+    OpenSubtasks,
+    Series,
     Task,
     TaskConflict,
     TaskError,
@@ -12,15 +14,19 @@ from .store import (
     cancel,
     complete,
     get,
+    get_series,
     list_tasks,
     mute,
     update,
+    update_series,
 )
 
 __all__ = [
     "KINDS",
     "STATUSES",
     "TASKS_SCHEMA",
+    "OpenSubtasks",
+    "Series",
     "Task",
     "TaskConflict",
     "TaskError",
@@ -29,7 +35,9 @@ __all__ = [
     "cancel",
     "complete",
     "get",
+    "get_series",
     "list_tasks",
     "mute",
     "update",
+    "update_series",
 ]

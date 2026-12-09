@@ -5,6 +5,7 @@ also migrates the legacy `deadlines` table into `tasks` (see _migrate). Task tex
 logged, only ids and counts.
 """
 
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -15,6 +16,7 @@ from sqlite3 import Connection, Row
 
 from ..config import TZ
 from ..storage import connect_with
+from .recurrence import first_on_or_after, next_after, parse_rule
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +46,16 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS task_series (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule TEXT NOT NULL,          -- JSON, normalized by recurrence.parse_rule
+    anchor_date TEXT NOT NULL,   -- YYYY-MM-DD
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_series_due ON tasks(series_id, due_date)
+    WHERE series_id IS NOT NULL;
 """
 
 _UPDATABLE = (
@@ -71,6 +83,14 @@ class TaskConflict(TaskError):
     """A stale expected_revision."""
 
 
+class OpenSubtasks(TaskError):
+    """The parent still has open subtasks; `open_ids` lists them."""
+
+    def __init__(self, task_id: int, open_ids: list[int]) -> None:
+        super().__init__(f"task {task_id} has open subtasks {open_ids}")
+        self.open_ids = open_ids
+
+
 @dataclass(frozen=True)
 class Task:
     id: int
@@ -91,6 +111,18 @@ class Task:
     created_at: str
     updated_at: str
     revision: int
+
+
+@dataclass(frozen=True)
+class Series:
+    id: int
+    rule: dict
+    anchor_date: str
+    active: bool
+
+
+def _today() -> date:
+    return datetime.now(TZ).date()
 
 
 def _now(moment: datetime | None = None) -> str:
@@ -220,8 +252,17 @@ def add(
     notes: str | None = None,
     weight: float | None = None,
     prep_hours_needed: float | None = None,
+    parent_id: int | None = None,
+    repeat: dict | None = None,
 ) -> int:
-    """Store a new open task and return its id. Raises ValueError on bad input."""
+    """Store a new open task and return its id. Raises ValueError on bad input.
+
+    parent_id makes it a subtask of an open, top-level, non-recurring task (TaskNotFound when the
+    parent is missing). repeat starts a series (see recurrence.parse_rule): the due date is moved
+    onto the schedule, or set to the first scheduled day from today when absent.
+    """
+    if repeat is not None and parent_id is not None:
+        raise ValueError("a subtask can't repeat")
     _check_fields(
         {
             "title": title,
@@ -231,13 +272,26 @@ def add(
             "due_time": due_time,
         }
     )
+    rule = None if repeat is None else parse_rule(repeat)
+    if rule is not None:
+        start = _today() if due_date is None else date.fromisoformat(due_date)
+        due_date = first_on_or_after(rule, start, start).isoformat()
     _check_time_needs_date(due_date, due_time)
     now = _now()
     with _write() as conn:
+        if parent_id is not None:
+            _check_parent(conn, parent_id)
+        series_id = None
+        if rule is not None:
+            series_id = conn.execute(
+                """INSERT INTO task_series (rule, anchor_date, created_at, updated_at)
+                   VALUES (?,?,?,?)""",
+                (json.dumps(rule), due_date, now, now),
+            ).lastrowid
         task_id = conn.execute(
             """INSERT INTO tasks (title, kind, course, notes, priority, due_date, due_time, weight,
-                   prep_hours_needed, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                   prep_hours_needed, parent_id, series_id, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 title,
                 kind,
@@ -248,12 +302,33 @@ def add(
                 due_time,
                 weight,
                 prep_hours_needed,
+                parent_id,
+                series_id,
                 now,
                 now,
             ),
         ).lastrowid
-    log.info("task %s added (kind=%s)", task_id, kind)
+    log.info("task %s added (kind=%s, series=%s, parent=%s)", task_id, kind, series_id, parent_id)
     return task_id
+
+
+def _check_parent(conn: Connection, parent_id: int) -> None:
+    parent = _row(conn, parent_id)
+    if parent["status"] != "open":
+        raise ValueError(f"task {parent_id} is {parent['status']}, not open")
+    if parent["parent_id"] is not None:
+        raise ValueError(f"task {parent_id} is already a subtask")
+    if parent["series_id"] is not None:
+        raise ValueError(f"task {parent_id} repeats and can't have subtasks")
+
+
+def get_series(series_id: int) -> Series:
+    """Raises TaskNotFound when the series does not exist."""
+    with _read() as conn:
+        r = conn.execute("SELECT * FROM task_series WHERE id = ?", (series_id,)).fetchone()
+    if r is None:
+        raise TaskNotFound(f"no series {series_id}")
+    return Series(r["id"], json.loads(r["rule"]), r["anchor_date"], bool(r["active"]))
 
 
 def get(task_id: int) -> Task:
@@ -272,17 +347,21 @@ def list_tasks(
     include_muted: bool = True,
     now: datetime | None = None,
     limit: int | None = None,
+    parent_id: int | None = None,
 ) -> list[Task]:
     """Tasks ordered by due date (undated last), then priority, then id.
 
     status=None matches any status. start/end bound due_date inclusively, so they exclude undated
     tasks; undated=True keeps only undated tasks, False only dated ones. overdue_before keeps
     due_date < that date. include_muted=False hides a muted task unless its mute has expired or
-    it is due within a day of `now`.
+    it is due within a day of `now`. parent_id keeps only that task's subtasks.
     """
     now = now or datetime.now(TZ)
     sql = "SELECT * FROM tasks WHERE 1=1"
     args: list = []
+    if parent_id is not None:
+        sql += " AND parent_id = ?"
+        args.append(parent_id)
     if status is not None:
         sql += " AND status = ?"
         args.append(status)
@@ -335,28 +414,158 @@ def update(task_id: int, *, expected_revision: int | None = None, **fields) -> i
     return revision
 
 
-def _set(task_id: int, **columns) -> bool:
+def _mark(conn: Connection, task_id: int, **columns) -> bool:
     sets = ", ".join(f"{k} = ?" for k in columns)  # keys come from this module's callers only
-    with _write() as conn:
-        return (
-            conn.execute(
-                f"UPDATE tasks SET {sets}, revision = revision + 1, updated_at = ? WHERE id = ?",
-                (*columns.values(), _now(), task_id),
-            ).rowcount
-            > 0
+    return (
+        conn.execute(
+            f"UPDATE tasks SET {sets}, revision = revision + 1, updated_at = ? WHERE id = ?",
+            (*columns.values(), _now(), task_id),
+        ).rowcount
+        > 0
+    )
+
+
+def _open_subtasks(conn: Connection, task_id: int) -> list[int]:
+    rows = conn.execute(
+        "SELECT id FROM tasks WHERE parent_id = ? AND status = 'open' ORDER BY id", (task_id,)
+    )
+    return [r[0] for r in rows]
+
+
+def _free_date(
+    conn: Connection, series_id: int, rule: dict, anchor: date, day: date, task_id: int
+) -> date:
+    """`day`, or the next scheduled date that no other occurrence of the series already holds."""
+    while conn.execute(
+        "SELECT 1 FROM tasks WHERE series_id = ? AND due_date = ? AND id != ?",
+        (series_id, day.isoformat(), task_id),
+    ).fetchone():
+        day = next_after(rule, anchor, day)
+    return day
+
+
+def _next_occurrence(conn: Connection, r: Row, was_open: bool) -> Task | None:
+    """The series' open occurrence after closing `r`, created when `r` was open.
+
+    Only a task that was open creates one, so closing it twice never makes two.
+    """
+    series_id = r["series_id"]
+    if series_id is None:
+        return None
+    s = conn.execute("SELECT * FROM task_series WHERE id = ?", (series_id,)).fetchone()
+    if was_open and s["active"]:
+        rule, anchor, today = json.loads(s["rule"]), date.fromisoformat(s["anchor_date"]), _today()
+        due = next_after(rule, anchor, date.fromisoformat(r["due_date"] or today.isoformat()))
+        if due < today:
+            due = first_on_or_after(rule, anchor, today)
+        due = _free_date(conn, series_id, rule, anchor, due, r["id"])
+        now = _now()
+        # New row: status open, revision 1 and muted_until NULL come from the column defaults.
+        conn.execute(
+            """INSERT OR IGNORE INTO tasks (title, kind, course, notes, priority, due_date,
+                   due_time, weight, prep_hours_needed, series_id, created_at, updated_at)
+               SELECT title, kind, course, notes, priority, ?, due_time, weight,
+                   prep_hours_needed, series_id, ?, ?
+               FROM tasks WHERE id = ?""",
+            (due.isoformat(), now, now, r["id"]),
         )
+    nxt = conn.execute(
+        "SELECT * FROM tasks WHERE series_id = ? AND status = 'open' ORDER BY due_date LIMIT 1",
+        (series_id,),
+    ).fetchone()
+    return None if nxt is None else _decode(nxt)
 
 
-def complete(task_id: int) -> bool:
-    """Mark done. False when the task does not exist."""
-    return _set(task_id, status="done", completed_at=_now())
+def complete(task_id: int, *, include_subtasks: bool = False) -> Task | None:
+    """Mark done and return the series' next occurrence, or None when the task doesn't repeat.
+
+    Raises TaskNotFound, or OpenSubtasks (changing nothing) when the task has open subtasks and
+    include_subtasks is False; with it, those subtasks are completed too.
+    """
+    with _write() as conn:
+        r = _row(conn, task_id)
+        open_ids = _open_subtasks(conn, task_id)
+        if open_ids and not include_subtasks:
+            raise OpenSubtasks(task_id, open_ids)
+        now = _now()
+        for sub in open_ids:
+            _mark(conn, sub, status="done", completed_at=now)
+        if r["status"] != "done":
+            _mark(conn, task_id, status="done", completed_at=now)
+        nxt = _next_occurrence(conn, r, was_open=r["status"] == "open")
+    log.info("task %s completed (%d subtasks, next=%s)", task_id, len(open_ids), nxt and nxt.id)
+    return nxt
 
 
-def cancel(task_id: int) -> bool:
-    """Mark cancelled. False when the task does not exist."""
-    return _set(task_id, status="cancelled")
+def cancel(task_id: int, *, stop_series: bool = False) -> Task | None:
+    """Mark cancelled, with its open subtasks; raises TaskNotFound.
+
+    For a repeating task this skips one occurrence and returns the next, unless stop_series,
+    which also ends the series and returns None.
+    """
+    with _write() as conn:
+        r = _row(conn, task_id)
+        open_ids = _open_subtasks(conn, task_id)
+        for sub in open_ids:
+            _mark(conn, sub, status="cancelled")
+        if r["status"] != "cancelled":
+            _mark(conn, task_id, status="cancelled")
+        if stop_series and r["series_id"] is not None:
+            # Stopping via an earlier occurrence also cancels the open one it led to.
+            for (other,) in conn.execute(
+                "SELECT id FROM tasks WHERE series_id = ? AND status = 'open'", (r["series_id"],)
+            ).fetchall():
+                _mark(conn, other, status="cancelled")
+            conn.execute(
+                "UPDATE task_series SET active = 0, updated_at = ? WHERE id = ?",
+                (_now(), r["series_id"]),
+            )
+        nxt = None if stop_series else _next_occurrence(conn, r, was_open=r["status"] == "open")
+    log.info(
+        "task %s cancelled (%d subtasks, stop_series=%s, next=%s)",
+        task_id,
+        len(open_ids),
+        stop_series,
+        nxt and nxt.id,
+    )
+    return nxt
+
+
+def update_series(task_id: int, repeat: dict) -> Task:
+    """Change the rule of the series holding this open occurrence and return the occurrence.
+
+    The due date stays when it is today or later and on the new schedule; otherwise it moves to
+    the first scheduled day from today. Raises ValueError for a task that doesn't repeat.
+    """
+    rule = parse_rule(repeat)
+    with _write() as conn:
+        r = _row(conn, task_id)
+        if r["series_id"] is None:
+            raise ValueError(f"task {task_id} does not repeat")
+        if r["status"] != "open":
+            raise ValueError(f"task {task_id} is {r['status']}, not open")
+        today = _today()
+        due = date.fromisoformat(r["due_date"]) if r["due_date"] else today
+        if due < today or first_on_or_after(rule, due, due) != due:
+            due = first_on_or_after(rule, today, today)
+        due = _free_date(conn, r["series_id"], rule, due, due, task_id)
+        # The anchor becomes the due date, except that a yearly anchor still yielding it is kept:
+        # re-anchoring a Feb 29 series on its Feb 28 occurrence would lose the leap day.
+        s = conn.execute("SELECT anchor_date FROM task_series WHERE id = ?", (r["series_id"],))
+        old_anchor = date.fromisoformat(s.fetchone()[0])
+        keep = rule["freq"] == "yearly" and first_on_or_after(rule, old_anchor, due) == due
+        anchor = old_anchor if keep else due
+        conn.execute(
+            "UPDATE task_series SET rule = ?, anchor_date = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(rule), anchor.isoformat(), _now(), r["series_id"]),
+        )
+        _mark(conn, task_id, due_date=due.isoformat())
+        task = _decode(_row(conn, task_id))
+    log.info("series %s rule changed via task %s", r["series_id"], task_id)
+    return task
 
 
 def mute(task_id: int, days: int) -> bool:
     """Hide the task from reminders for `days`; 0 unmutes. False when the task does not exist."""
-    return _set(task_id, muted_until=_now(datetime.now(TZ) + timedelta(days=days)))
+    with _write() as conn:
+        return _mark(conn, task_id, muted_until=_now(datetime.now(TZ) + timedelta(days=days)))

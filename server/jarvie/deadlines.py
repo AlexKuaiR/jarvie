@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 
 from .config import TZ
-from .tasks import TaskNotFound, store
+from .tasks import OpenSubtasks, TaskNotFound, store
 
 # deadline field name -> tasks column
 _COLUMNS = {
@@ -92,7 +92,11 @@ def update(item_id: int, **fields) -> bool:
 
 # the user can tell the model that a certain task is complete
 def complete(item_id: int) -> bool:
-    return store.complete(item_id)
+    try:
+        store.complete(item_id)
+    except (TaskNotFound, OpenSubtasks):  # open subtasks: nothing changed, so report False
+        return False
+    return True
 
 
 # mute a notification
