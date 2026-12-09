@@ -330,6 +330,20 @@ def test_cancel_stop_series_via_earlier_occurrence(today, temp_db):
     ]
 
 
+def test_cancel_stop_series_preserves_completed_occurrence(today, temp_db):
+    monday = add("a", due_date="2026-06-15", repeat=MONDAYS)
+    nxt = complete(monday)
+    assert nxt is not None
+    completed = get(monday)
+    assert cancel(monday, stop_series=True) is None
+    assert get(monday) == completed
+    assert get_series(nxt.series_id).active is False
+    assert series_tasks(temp_db, nxt.series_id) == [
+        ("2026-06-15", "done"),
+        ("2026-06-22", "cancelled"),
+    ]
+
+
 def test_complete_after_external_change_skips_taken_dates(today, temp_db):
     # A done occurrence already holds the next date (e.g. after a rule change), so the new
     # occurrence moves past it instead of being dropped by the unique index.
@@ -369,17 +383,23 @@ def test_update_series_moves_past_date(today):
     assert update_series(task_id, MONDAYS).due_date == "2026-06-15"
 
 
-def test_update_series_keeps_yearly_feb_29_anchor(monkeypatch, temp_db):
+@pytest.mark.parametrize(
+    ("today", "expected_due", "remaining"),
+    [(date(2029, 2, 1), "2029-02-28", 3), (date(2029, 3, 1), "2030-02-28", 2)],
+)
+def test_update_series_keeps_yearly_feb_29_anchor(
+    monkeypatch, temp_db, today, expected_due, remaining
+):
     monkeypatch.setattr(store, "_today", lambda: date(2028, 2, 1))
     first = add("leap", due_date="2028-02-29", repeat={"freq": "yearly"})
     occurrence = complete(first)
     assert occurrence is not None and occurrence.due_date == "2029-02-28"
-    monkeypatch.setattr(store, "_today", lambda: date(2029, 2, 1))
+    monkeypatch.setattr(store, "_today", lambda: today)
     t = update_series(occurrence.id, {"freq": "yearly"})
-    assert t.due_date == "2029-02-28"
+    assert t.due_date == expected_due
     assert get_series(t.series_id).anchor_date == "2028-02-29"
     nxt = t
-    for _ in range(3):
+    for _ in range(remaining):
         nxt = complete(nxt.id)
         assert nxt is not None
     assert nxt.due_date == "2032-02-29"
