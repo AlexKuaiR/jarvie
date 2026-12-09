@@ -140,8 +140,10 @@ async def add_task(
     back the stored date from the result in a few words.
 
     To break a task into steps, call this once per step with parent_id set to the
-    parent's id; a subtask can't repeat. If you don't have the parent's id from this
-    conversation, call get_tasks first to find it; never guess an id.
+    parent's id; a subtask can't repeat. When the user names a task to break up
+    ("split the lab report into..."), assume it is already on the list and call
+    get_tasks first to find its id, even if you haven't seen it in this conversation.
+    Add the parent only if get_tasks doesn't have it. Never guess an id.
 
     Args:
         title: Short label, e.g. "Email Professor Lee".
