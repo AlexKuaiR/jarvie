@@ -124,6 +124,7 @@ def test_dashboard_briefing_shows_persisted_results_and_links_older_jobs(monkeyp
     assert response.status_code == 200
     assert "Today’s assignment" in response.text
     assert "Overdue chore" in response.text and "2020-01-01" in response.text
+    assert "Floating chore" in response.text
     assert f'href="/postings/{tracked}"' in response.text
     assert "Found 3 listings" in response.text
     assert "queued" in response.text

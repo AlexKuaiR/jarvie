@@ -1,4 +1,4 @@
-"""Tasks, exams, assignments and personal deadlines in the shared database. See store.py."""
+"""Tasks, exams, assignments and personal to-dos in the shared database. See store.py."""
 
 from .store import (
     KINDS,

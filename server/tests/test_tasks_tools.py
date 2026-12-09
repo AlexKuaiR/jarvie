@@ -178,6 +178,7 @@ def test_add_task_flat_repeat_creates_recurring_task():
         {"repeat": "daily", "every": 0},
         {"repeat": "monthly", "day_of_month": 40},
         {"weekdays": ["mon"]},
+        {"every": 2},
         {"due_time": "09:00"},
         {"kind": "chore"},
         {"parent_id": 9999},
@@ -233,6 +234,15 @@ def test_update_task_repeat_changes_series_rule():
     # A title change alongside keeps working.
     both = call(update_task, item_id=item, title="Wash", repeat="daily")
     assert both["task"]["title"] == "Wash" and both["task"]["recurs"] == "every day"
+
+
+def test_update_task_date_collision_returns_error_instead_of_raising():
+    item = tasks.add("Laundry", due_date=in_days(0), repeat={"freq": "weekly", "weekdays": [0]})
+    first_date = tasks.get(item).due_date  # the store may snap it to the rule
+    nxt = call(complete_task, item_id=item)["next"]
+    result = call(update_task, item_id=nxt["id"], due_date=first_date)
+    assert set(result) == {"error"} and result["error"]
+    assert tasks.get(nxt["id"]).due_date == nxt["due_date"]
 
 
 # --- complete_task -------------------------------------------------------------

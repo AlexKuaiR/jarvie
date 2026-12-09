@@ -1,5 +1,6 @@
 """Voice tools for the task store: to-dos, assignments, exams, and recurring chores."""
 
+import sqlite3
 from datetime import date, datetime, timedelta
 
 from pipecat.services.llm_service import FunctionCallParams
@@ -47,8 +48,8 @@ def _rule(
 ) -> dict | None:
     """Flat voice parameters to a rule dict; raises ValueError on bad input."""
     if repeat is None:
-        if weekdays or day_of_month is not None:
-            raise ValueError("weekdays and day_of_month need repeat")
+        if every != 1 or weekdays or day_of_month is not None:
+            raise ValueError("every, weekdays and day_of_month need repeat")
         return None
     rule: dict = {"freq": repeat, "interval": every}
     if weekdays is not None:
@@ -252,6 +253,11 @@ async def update_task(
         if rule is not None:
             store.update_series(item_id, rule)
         updated = item_dict(store.get(item_id))
+    except sqlite3.IntegrityError:
+        await params.result_callback(
+            {"error": "that change collides with another occurrence of the same task"}
+        )
+        return
     except (ValueError, TaskError) as exc:
         await _reply_error(params, exc)
         return

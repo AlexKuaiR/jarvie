@@ -37,6 +37,12 @@
 <p class="muted">No upcoming items.</p>
 {% endfor %}
 
+<h2>Undated tasks</h2>
+<ul>
+  {% for task in day.undated %}<li>{{ task.title }}</li>
+  {% else %}<li class="muted">No undated tasks.</li>{% endfor %}
+</ul>
+
 <h2>Background jobs</h2>
 <ul>
   {% for job in day.jobs %}
