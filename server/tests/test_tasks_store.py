@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from jarvie import db, deadlines
+from jarvie import db
 from jarvie.config import TZ
 from jarvie.tasks import (
     TaskConflict,
@@ -327,50 +327,6 @@ def test_mute_rule_in_list(temp_db):
     }
     mute(far, 0)
     assert far in {t.id for t in list_tasks(include_muted=False, now=now + timedelta(seconds=1))}
-
-
-# --- deadlines.py wrapper --------------------------------------------------------------
-
-
-def test_wrapper_dict_keys_and_values(temp_db):
-    make_legacy(temp_db)
-    today = datetime.now(TZ).date()
-    up = {d["id"]: d for d in deadlines.upcoming(days=7)}
-    assert set(up) == {1, 7}  # 2 done, 3 muted, 4 past, 5 beyond the horizon
-    assert up[1] == {
-        "id": 1,
-        "course": "CHEM",
-        "name": f"{SECRET} plain",
-        "kind": "exam",
-        "date": in_days(5),
-        "weight": 0.25,
-        "topics": "ch 1-3",
-        "days_away": 5,
-    }
-    assert {d["id"] for d in deadlines.upcoming(days=7, include_muted=True)} == {1, 3, 7}
-    assert up[7]["days_away"] == (today + timedelta(days=6) - today).days
-
-    over = deadlines.overdue()
-    assert over == [
-        {
-            "id": 4,
-            "course": None,
-            "name": f"{SECRET} past",
-            "kind": "application",
-            "date": in_days(-3),
-            "weight": None,
-            "topics": "late",
-            "days_overdue": 3,
-        }
-    ]
-
-
-def test_wrapper_update_maps_fields(temp_db):
-    task_id = deadlines.add(name="Quiz", date=in_days(2), topics="old")
-    assert deadlines.update(task_id, name="Quiz 2", topics="new", date=in_days(3)) is True
-    t = get(task_id)
-    assert (t.title, t.notes, t.due_date) == ("Quiz 2", "new", in_days(3))
-    assert deadlines.update(9999, name="x") is False
 
 
 # --- migration_check -------------------------------------------------------------------

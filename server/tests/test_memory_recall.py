@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from loguru import logger
 
-from jarvie import tools
+from jarvie import tasks, tools
 from jarvie.memory import store
 
 pytestmark = pytest.mark.usefixtures("temp_db")
@@ -135,7 +135,7 @@ def test_briefing_is_local_and_survives_a_store_failure(monkeypatch):
 
     monkeypatch.setattr(socket.socket, "connect", no_network)
     monkeypatch.setattr(tools.calendar, "between", no_network)
-    tools.deadlines.add(name="Midterm", date=datetime.now(tools.TZ).date().isoformat())
+    tasks.add("Midterm", due_date=datetime.now(tools.TZ).date().isoformat())
     store.save("fact", "Majors in bioengineering", sources=[VOICE])
     assert "bioengineering" in tools.briefing()
 

@@ -3,20 +3,20 @@
 <h1>Daily briefing</h1>
 <p><a href="/agenda"{% if day.days == 1 %} aria-current="page"{% endif %}>Today</a> · <a href="/agenda?days=7"{% if day.days == 7 %} aria-current="page"{% endif %}>Next 7 days</a></p>
 {% if day.calendar_available is sameas false %}
-<p class="muted">Google Calendar is unavailable. Local deadlines and jobs are shown below.</p>
+<p class="muted">Google Calendar is unavailable. Local tasks and jobs are shown below.</p>
 {% endif %}
 
 {% if day.overdue %}
-<h2>Overdue deadlines</h2>
+<h2>Overdue tasks</h2>
 <ul>
   {% for item in day.overdue %}
-  <li>{{ item.name }}{% if item.course %} · {{ item.course }}{% endif %} · <time datetime="{{ item.date }}">{{ item.date }}</time></li>
+  <li>{{ item.title }}{% if item.course %} · {{ item.course }}{% endif %} · <time datetime="{{ item.due_date }}">{{ item.due_date }}</time></li>
   {% endfor %}
 </ul>
 {% endif %}
 
 <h2>Agenda</h2>
-{% set sources = {"calendar": "Calendar", "deadline": "Deadline", "application": "Application"} %}
+{% set sources = {"calendar": "Calendar", "task": "Task", "application": "Application"} %}
 {% for date, items in day["items"] | groupby("day") %}
 <h3><time datetime="{{ date }}">{{ date }}</time></h3>
 <ul>
