@@ -92,7 +92,11 @@ def update(item_id: int, **fields) -> bool:
 
 # the user can tell the model that a certain task is complete
 def complete(item_id: int) -> bool:
-    return store.complete(item_id)
+    try:
+        store.complete(item_id)  # migrated deadlines have no subtasks
+    except TaskNotFound:
+        return False
+    return True
 
 
 # mute a notification

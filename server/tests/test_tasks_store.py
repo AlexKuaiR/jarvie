@@ -245,9 +245,13 @@ def test_update_revisions_and_conflict(temp_db):
     t = get(task_id)
     assert (t.title, t.notes, t.revision) == ("b", "n", 3)
 
-    for op in (lambda: complete(task_id), lambda: mute(task_id, 2), lambda: cancel(task_id)):
+    for op, result in (
+        (lambda: complete(task_id), None),  # None: not recurring
+        (lambda: mute(task_id, 2), True),
+        (lambda: cancel(task_id), None),
+    ):
         before = get(task_id).revision
-        assert op() is True
+        assert op() is result
         assert get(task_id).revision == before + 1
 
 
@@ -268,7 +272,11 @@ def test_update_rejects_bad_fields_and_changes_nothing(temp_db):
 
 
 def test_complete_cancel_mute_missing_task(temp_db):
-    assert (complete(9), cancel(9), mute(9, 1)) == (False, False, False)
+    with pytest.raises(TaskNotFound):
+        complete(9)
+    with pytest.raises(TaskNotFound):
+        cancel(9)
+    assert mute(9, 1) is False
 
 
 def test_complete_and_cancel_set_status(temp_db):
