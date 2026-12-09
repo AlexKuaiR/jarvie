@@ -6,18 +6,6 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS sleep (
     date TEXT PRIMARY KEY, total_min INTEGER, hrv REAL
 );
-CREATE TABLE IF NOT EXISTS deadlines (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    course TEXT,
-    name TEXT NOT NULL,
-    kind TEXT DEFAULT 'exam',
-    date TEXT NOT NULL,
-    weight REAL,
-    prep_hours_needed REAL,
-    muted_until TEXT,
-    topics TEXT,
-    completed_at TEXT
-);
 CREATE TABLE IF NOT EXISTS dev_notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     text TEXT NOT NULL,
