@@ -174,7 +174,7 @@ def test_add_deadlines_saves_prep_hours():
     # upcoming() doesn't return prep hours, so check the row directly.
     with connect() as conn:
         row = conn.execute(
-            "SELECT prep_hours_needed FROM deadlines WHERE id = ?", (result["id"],)
+            "SELECT prep_hours_needed FROM tasks WHERE id = ?", (result["id"],)
         ).fetchone()
     assert row["prep_hours_needed"] == 6.0
 

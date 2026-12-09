@@ -1,7 +1,20 @@
+"""Deadline API over the task store, kept for existing callers until t1 replaces it."""
+
 from datetime import datetime, timedelta
 
 from .config import TZ
-from .db import connect
+from .tasks import TaskNotFound, store
+
+# deadline field name -> tasks column
+_COLUMNS = {
+    "course": "course",
+    "name": "title",
+    "kind": "kind",
+    "date": "due_date",
+    "weight": "weight",
+    "topics": "notes",
+    "prep_hours_needed": "prep_hours_needed",
+}
 
 
 def add(
@@ -14,104 +27,77 @@ def add(
     topics: str | None = None,
 ) -> int:
     """
-    Insert a deadline and returns a
+    Insert a deadline and return its id.
 
     args:
         name: human label, e.g. Midterm 1
         date: "YYYY-MM-DD"
     """
-    with connect() as conn:
-        cur = conn.execute(
-            """INSERT INTO deadlines
-               (course, name, kind, date, weight, prep_hours_needed, topics)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (course, name, kind, date, weight, prep_hours_needed, topics),
-        )
-        return cur.lastrowid
+    return store.add(
+        name,
+        kind=kind,
+        due_date=date,
+        course=course,
+        notes=topics,
+        weight=weight,
+        prep_hours_needed=prep_hours_needed,
+    )
 
 
-# outputs upcoming events within 7 days that are not muted, muted is set as a date to mute by
-# muted can be bypassed if no longer muted or if the deadline is within a day or if function
-# is called in a question for my upcoming rather than on startup
+def _item(t, days_key: str, days: int) -> dict:
+    return {
+        "id": t.id,
+        "course": t.course,
+        "name": t.title,
+        "kind": t.kind,
+        "date": t.due_date,
+        "weight": t.weight,
+        "topics": t.notes,
+        days_key: days,
+    }
+
+
+# upcoming events within `days` that are not muted. A mute is bypassed once it has expired, or
+# if the deadline is within a day, or when include_muted is set (a question about my upcoming
+# rather than the startup briefing).
 def upcoming(
     days: int = 7, include_muted: bool = False, *, now: datetime | None = None
 ) -> list[dict]:
     now = now or datetime.now(TZ)
     today = now.date()
-    horizon = today + timedelta(days=days)
-    now_iso = now.isoformat()
-    sql = "SELECT * FROM deadlines WHERE completed_at is NULL AND date >= ? AND date <= ?"
-    args = [today.isoformat(), horizon.isoformat()]
-
-    if not include_muted:
-        sql += """ AND (muted_until is NULL
-                        OR muted_until < ?
-                        OR date <= ?)"""
-        args += [now_iso, (today + timedelta(days=1)).isoformat()]
-
-    sql += " ORDER BY date"
-
-    with connect() as conn:
-        rows = conn.execute(sql, args).fetchall()
-        return [
-            {
-                "id": r["id"],
-                "course": r["course"],
-                "name": r["name"],
-                "kind": r["kind"],
-                "date": r["date"],
-                "weight": r["weight"],
-                "topics": r["topics"],
-                "days_away": (datetime.fromisoformat(r["date"]).date() - today).days,
-            }
-            for r in rows
-        ]
+    tasks = store.list_tasks(
+        start=today.isoformat(),
+        end=(today + timedelta(days=days)).isoformat(),
+        include_muted=include_muted,
+        now=now,
+    )
+    return [
+        _item(t, "days_away", (datetime.fromisoformat(t.due_date).date() - today).days)
+        for t in tasks
+    ]
 
 
-# updates deadlines db
 def update(item_id: int, **fields) -> bool:
-    allowed = {"course", "name", "kind", "date", "weight", "topics", "prep_hours_needed"}
-
-    sets, values = [], []
-    for key, value in fields.items():
-        if key not in allowed:
-            raise ValueError(f"cannot update {key}")
-        sets.append(f"{key} = ?")
-        values.append(value)
-
-    if not sets:
+    unknown = set(fields) - set(_COLUMNS)
+    if unknown:
+        raise ValueError(f"cannot update {sorted(unknown)[0]}")
+    if not fields:
         return False
+    try:
+        store.update(item_id, **{_COLUMNS[k]: v for k, v in fields.items()})
+    except TaskNotFound:
+        return False
+    return True
 
-    values.append(item_id)
-    sql = f"UPDATE deadlines SET {', '.join(sets)} WHERE id = ?"
-    with connect() as conn:
-        cur = conn.execute(sql, values)
-        return cur.rowcount > 0
 
-
-# i can tell the model that a certain task is complete
+# the user can tell the model that a certain task is complete
 def complete(item_id: int) -> bool:
-    now = datetime.now(TZ).isoformat()
-    with connect() as conn:
-        return (
-            conn.execute(
-                "UPDATE deadlines SET completed_at = ? WHERE id = ?", (now, item_id)
-            ).rowcount
-            > 0
-        )
+    return store.complete(item_id)
 
 
 # mute a notification
 def mute(item_id: int, days: int = 3) -> bool:
-    mute_until = datetime.now(TZ) + timedelta(days=days)
-    with connect() as conn:
-        return (
-            conn.execute(
-                "UPDATE deadlines SET muted_until = ? WHERE id = ?",
-                (mute_until.isoformat(), item_id),
-            ).rowcount
-            > 0
-        )
+    return store.mute(item_id, days)
 
 
 # get overdue assignments
@@ -119,19 +105,8 @@ def overdue(*, now: datetime | None = None) -> list[dict]:
     # Compare dates, not datetimes: stored dates are "YYYY-MM-DD", and as strings
     # "2026-10-04" < "2026-10-04T17:00..." would make anything due today look overdue.
     today = (now or datetime.now(TZ)).date()
-    sql = "SELECT * FROM deadlines WHERE completed_at is NULL AND date < ? ORDER BY date"
-    with connect() as conn:
-        rows = conn.execute(sql, (today.isoformat(),)).fetchall()
-        return [
-            {
-                "id": r["id"],
-                "course": r["course"],
-                "name": r["name"],
-                "kind": r["kind"],
-                "date": r["date"],
-                "weight": r["weight"],
-                "topics": r["topics"],
-                "days_overdue": (today - datetime.fromisoformat(r["date"]).date()).days,
-            }
-            for r in rows
-        ]
+    tasks = store.list_tasks(overdue_before=today.isoformat())
+    return [
+        _item(t, "days_overdue", (today - datetime.fromisoformat(t.due_date).date()).days)
+        for t in tasks
+    ]
