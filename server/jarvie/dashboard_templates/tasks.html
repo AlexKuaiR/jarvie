@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{# Task text is untrusted: rely on auto-escaping and never mark it safe. #}
+
+{% macro fields(f, repeat) %}
+<p>
+  <input name="title" placeholder="title" aria-label="title" value="{{ f.title }}" required>
+  <select name="kind" aria-label="kind">{% for k in kinds %}<option {{ 'selected' if f.kind == k }}>{{ k }}</option>{% endfor %}</select>
+  <input name="due_date" type="date" aria-label="due date" value="{{ f.due_date }}">
+  <input name="due_time" type="time" aria-label="due time" value="{{ f.due_time }}">
+  <input name="priority" type="number" min="1" max="3" aria-label="priority (1 urgent, 3 low)" value="{{ f.priority }}" style="width:5em">
+  <input name="course" placeholder="course" aria-label="course" value="{{ f.course }}">
+</p>
+<p>
+  <input name="weight" placeholder="weight, e.g. 0.25" aria-label="weight" value="{{ f.weight }}">
+  <input name="prep_hours_needed" placeholder="prep hours" aria-label="prep hours" value="{{ f.prep_hours_needed }}">
+</p>
+<textarea name="notes" aria-label="notes" placeholder="notes" style="min-height:60px">{{ f.notes }}</textarea>
+{% if repeat %}
+<p>
+  <select name="repeat" aria-label="repeat"><option value="">{{ "no repeat" if not repeat == "edit" else "choose a repeat" }}</option>
+    {% for r in ("daily", "weekly", "monthly", "yearly") %}<option {{ 'selected' if f.repeat == r }}>{{ r }}</option>{% endfor %}</select>
+  every <input name="every" type="number" min="1" aria-label="every" value="{{ f.every }}" style="width:5em">
+  {% for d in weekdays %}<label><input type="checkbox" name="weekdays" value="{{ d }}" {{ 'checked' if d in f.weekdays }}> {{ d }}</label> {% endfor %}
+  day of month <input name="day_of_month" type="number" min="1" max="31" aria-label="day of month" value="{{ f.day_of_month }}" style="width:5em">
+</p>
+{% endif %}
+{% endmacro %}
+
+{% macro due(task) %}{{ task.due_date or "no date" }}{% if task.due_time %} {{ task.due_time }}{% endif %}{% endmacro %}
+
+{% macro pills(r) %}
+{% if r.task.priority == 1 %}<span class="pill bad">P1</span>{% endif %}
+{% if r.recurs %}<span class="pill">{{ r.recurs }}</span>{% endif %}
+{% if r.muted %}<span class="muted">muted until {{ r.task.muted_until[:10] }}</span>{% endif %}
+{% if r.task.course %}<span class="muted">· {{ r.task.course }}</span>{% endif %}
+{% endmacro %}
+
+{% block body %}
+{% if task %}
+{% if task.parent_id %}<p><a href="/tasks/{{ task.parent_id }}">← Parent task</a></p>{% else %}<p><a href="/tasks">← All tasks</a></p>{% endif %}
+<h3>{{ task.title }} <span class="pill">{{ task.kind }}</span> <span class="pill">{{ task.status }}</span>{% if task.priority == 1 %} <span class="pill bad">P1</span>{% endif %}</h3>
+<p class="muted">revision {{ task.revision }} · due {{ due(task) }}{% if recurs %} · repeats {{ recurs }}{% endif %}{% if muted %} · muted until {{ task.muted_until[:10] }}{% endif %}</p>
+{% if note %}<div class="card">{{ note }}</div>{% endif %}
+
+{% if submitted %}
+<div class="card"><strong>Your submitted values</strong> (the form below shows the current ones)
+  <dl>{% for k, v in submitted.items() %}<dt class="muted">{{ k }}</dt><dd>{% if v is string %}{{ v or "—" }}{% else %}{{ v | join(", ") or "—" }}{% endif %}</dd>{% endfor %}</dl>
+</div>
+{% endif %}
+
+<form method="post" action="/tasks/{{ task.id }}/edit">
+  <input type="hidden" name="revision" value="{{ form_revision }}">
+  {{ fields(f, "edit" if repeating else false) }}
+  <button class="primary">Save</button>
+</form>
+
+{% if open_subs %}
+<div class="card">
+  <p>Open steps:</p>
+  <ul>{% for s in open_subs %}<li>{{ s.title }}</li>{% endfor %}</ul>
+  <form method="post" action="/tasks/{{ task.id }}/complete">
+    <input type="hidden" name="include_subtasks" value="1">
+    <button class="primary">Complete with its {{ open_subs | length }} open steps</button>
+  </form>
+</div>
+{% endif %}
+
+{% if not task.parent_id %}
+<h4>Steps</h4>
+<ul>
+  {% for s in subs %}<li><a href="/tasks/{{ s.id }}">{{ s.title }}</a> <span class="muted">{{ due(s) }}</span>{% if s.status != "open" %} <span class="pill">{{ s.status }}</span>{% endif %}</li>
+  {% else %}<li class="muted">No steps.</li>{% endfor %}
+</ul>
+{% if task.status == "open" and not recurs %}
+<form method="post" action="/tasks">
+  <input type="hidden" name="parent_id" value="{{ task.id }}">
+  <input name="title" placeholder="new step" aria-label="step title" value="{{ step.title }}" required>
+  <input name="due_date" type="date" aria-label="step due date" value="{{ step.due_date }}">
+  <input name="due_time" type="time" aria-label="step due time" value="{{ step.due_time }}">
+  <button>Add step</button>
+</form>
+{% endif %}
+{% endif %}
+
+{% if task.status == "open" %}
+<h4>Actions</h4>
+<form method="post" action="/tasks/{{ task.id }}/complete" class="inline"><button class="primary">Complete</button></form>
+{% if muted %}
+<form method="post" action="/tasks/{{ task.id }}/mute" class="inline"><input type="hidden" name="days" value="0"><button>Unmute</button></form>
+{% else %}
+{% for d in mute_days %}<form method="post" action="/tasks/{{ task.id }}/mute" class="inline"><input type="hidden" name="days" value="{{ d }}"><button>Mute {{ d }} day{{ "s" if d > 1 }}</button></form> {% endfor %}
+{% endif %}
+{% if repeating %}
+<form method="post" action="/tasks/{{ task.id }}/cancel" style="margin-top:12px"><button>Skip this one</button></form>
+<form method="post" action="/tasks/{{ task.id }}/cancel" style="margin-top:12px">
+  <input type="hidden" name="stop_series" value="1">
+  <label><input type="checkbox" name="confirmed" value="yes" required> Stop this task repeating for good</label>
+  <button>Stop repeating</button>
+</form>
+{% else %}
+<form method="post" action="/tasks/{{ task.id }}/cancel" style="margin-top:12px">
+  <label><input type="checkbox" name="confirmed" value="yes" required> Cancel this task{% if subs %} and its steps{% endif %}</label>
+  <button>Cancel task</button>
+</form>
+{% endif %}
+{% endif %}
+
+{% else %}
+<h1>Tasks</h1>
+<p>{% for s in filters %}<a href="/tasks?status={{ s }}"{% if s == status %} aria-current="page"{% endif %}>{{ s | capitalize }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+
+<details{% if f %} open{% endif %}><summary>Add a task</summary>
+<form method="post" action="/tasks">
+  {{ fields(f or blank, "add") }}
+  <button class="primary">Add</button>
+</form>
+</details>
+
+{% macro line(r, sub=false) %}
+<tr>
+  <td{% if sub %} style="padding-left:28px"{% endif %}><a href="/tasks/{{ r.task.id }}">{{ r.task.title }}</a> {{ pills(r) }}{% if status != "open" %} <span class="pill">{{ r.task.status }}</span>{% endif %}</td>
+  <td>{{ due(r.task) }}</td>
+  <td>{% if r.task.status == "open" and not r.task.parent_id %}<form method="post" action="/tasks/{{ r.task.id }}/complete" class="inline"><button>Complete</button></form>{% endif %}</td>
+</tr>
+{% endmacro %}
+
+{% if status == "open" %}
+{% for name, rows in groups %}
+<h3>{{ name }}</h3>
+<table>
+  {% for r in rows %}{{ line(r) }}{% for s in r.subs %}{{ line(s, true) }}{% endfor %}{% endfor %}
+</table>
+{% else %}<p class="muted">No open tasks.</p>{% endfor %}
+{% else %}
+<table>
+  {% for r in flat %}{{ line(r) }}{% else %}<tr><td class="muted">No tasks.</td></tr>{% endfor %}
+</table>
+{% endif %}
+{% endif %}
+{% endblock %}
