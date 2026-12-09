@@ -99,7 +99,7 @@ def test_briefing_names_only_registered_tools():
     tasks.add("Chem homework", due_date=in_days(-3))
     tasks.add("Data 88 project", due_date=in_days(5))
     registered = {f.__name__ for f in tools.ALL_TOOLS + TASK_TOOLS}
-    named = set(re.findall(r"\b(?:call|use)\s+([a-z]+_[a-z_]+)", tools.briefing()))
+    named = set(re.findall(r"\b[a-z_]+_task\b", tools.briefing()))
     assert {"complete_task", "mute_task"} <= named <= registered
 
 

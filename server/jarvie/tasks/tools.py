@@ -44,14 +44,14 @@ def undated_tasks(limit: int) -> list[Task]:
 
 
 def _rule(
-    repeat: str | None, every: int, weekdays: list[str] | None, day_of_month: int | None
+    repeat: str | None, every: int | None, weekdays: list[str] | None, day_of_month: int | None
 ) -> dict | None:
     """Flat voice parameters to a rule dict; raises ValueError on bad input."""
     if repeat is None:
-        if every != 1 or weekdays or day_of_month is not None:
+        if every is not None or weekdays or day_of_month is not None:
             raise ValueError("every, weekdays and day_of_month need repeat")
         return None
-    rule: dict = {"freq": repeat, "interval": every}
+    rule: dict = {"freq": repeat, "interval": 1 if every is None else every}
     if weekdays is not None:
         names = [d.lower() for d in weekdays]
         unknown = [d for d in names if d not in _WEEKDAYS]
@@ -115,7 +115,7 @@ async def add_task(
     priority: int = 2,
     parent_id: int | None = None,
     repeat: str | None = None,
-    every: int = 1,
+    every: int | None = None,
     weekdays: list[str] | None = None,
     day_of_month: int | None = None,
     course: str | None = None,
@@ -192,7 +192,7 @@ async def update_task(
     weight: float | None = None,
     prep_hours_needed: float | None = None,
     repeat: str | None = None,
-    every: int = 1,
+    every: int | None = None,
     weekdays: list[str] | None = None,
     day_of_month: int | None = None,
 ):

@@ -179,6 +179,7 @@ def test_add_task_flat_repeat_creates_recurring_task():
         {"repeat": "monthly", "day_of_month": 40},
         {"weekdays": ["mon"]},
         {"every": 2},
+        {"every": 1},
         {"due_time": "09:00"},
         {"kind": "chore"},
         {"parent_id": 9999},
