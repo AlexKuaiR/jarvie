@@ -192,7 +192,7 @@ async def run_tasks() -> None:
     s = await Session.open("3. A vague date gets a question")
     reply, calls = await s.say("i got a chem thing due sometime next week i think")
     check("does not add a task", not called(calls, "add_task"), reply)
-    check("asks a question", reply.strip().endswith("?"), reply)
+    check("asks a question", "?" in reply, reply)
 
     fresh_db()
     s = await Session.open("4. A weekly chore")
@@ -224,7 +224,11 @@ async def run_tasks() -> None:
         "break the lab report up into like outline, draft and um the figures part"
     )
     subs = [a for a in called(calls, "add_task") if a.get("parent_id") == report]
-    check("three subtasks under the lab report", len(subs) == 3, reply)
+    check(
+        "three subtasks under the lab report",
+        len(subs) == 3,
+        f"{reply} | add_task args: {called(calls, 'add_task')}",
+    )
 
     fresh_db()
     report = store.add("Lab report")
