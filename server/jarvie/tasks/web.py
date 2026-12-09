@@ -100,6 +100,16 @@ def _values(task: store.Task, rule: dict | None) -> dict:
     return f
 
 
+def _input_type(value: str | None, kind: str) -> str:
+    """A date or time input shows nothing for a malformed value, so a rejected one gets a text box."""
+    value = value or ""  # templates pass an undefined value for a blank form
+    try:
+        datetime.strptime(value, "%Y-%m-%d" if kind == "date" else "%H:%M")
+    except ValueError:
+        return "text" if value else kind
+    return kind
+
+
 def _is_muted(task: store.Task, now: datetime) -> bool:
     if task.status != "open" or not task.muted_until:
         return False
@@ -168,6 +178,7 @@ def _list_page(
         flat=flat,
         kinds=store.KINDS,
         weekdays=WEEKDAYS,
+        input_type=_input_type,
         f=f,
         blank=BLANK,
         error=error,
@@ -211,6 +222,7 @@ def _detail_page(
         step=step or {},
         kinds=store.KINDS,
         weekdays=WEEKDAYS,
+        input_type=_input_type,
         mute_days=MUTE_DAYS,
         note=note,
         error=error,
@@ -274,21 +286,23 @@ def add_routes(app: FastAPI) -> None:
                 raise ValueError("the form has no revision; reload the page") from None
             # Everything is parsed and checked before the first write, so bad input saves nothing.
             fields, rule = _parse(raw)
+            # A stale form must report a conflict, not a 400 from the status rules below (voice
+            # may have completed the task since). store.update re-checks atomically.
+            # shortcut: a check-then-act race window between this read and update_series;
+            # close it if update_series ever takes expected_revision
+            if task.revision != revision:
+                raise store.TaskConflict(STALE)
             if rule is not None and not repeating:
                 raise ValueError("only an open recurring task can change its schedule")
             if repeating and rule is None:
                 raise ValueError(
                     "a repeating task needs a repeat rule; use Stop repeating to end it"
                 )
-            if repeating and fields["due_date"] is None:
-                raise ValueError("a repeating task needs a due date")
+            if task.series_id is not None and fields["due_date"] is None:
+                raise ValueError("an occurrence of a repeating task needs a due date")
             changed = {k: v for k, v in fields.items() if getattr(task, k) != v}
             if changed:
                 store.update(task_id, expected_revision=revision, **changed)
-            # shortcut: a check-then-act race window between this read and update_series;
-            # close it if update_series ever takes expected_revision
-            elif store.get(task_id).revision != revision:
-                raise store.TaskConflict(STALE)
             # The rule changes only after the field update succeeded, so a conflict saves nothing.
             if rule is not None and rule != store.get_series(task.series_id).rule:
                 store.update_series(task_id, rule)

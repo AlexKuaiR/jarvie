@@ -41,7 +41,7 @@ def test_open_list_groups_and_subtasks(client):
     store.add("far one", due_date=day(30), priority=1)
     store.add("whenever", notes="n")
     parent = store.add("report", due_date=day(1))
-    store.add("step far away", due_date=day(40), parent_id=parent)
+    step = store.add("step far away", due_date=day(40), parent_id=parent)
     store.add("weekly chore", repeat={"freq": "weekly", "weekdays": [0, 2]})
     muted = store.add("muted one", due_date=day(2))
     store.mute(muted, 3)
@@ -56,6 +56,8 @@ def test_open_list_groups_and_subtasks(client):
     assert page.index("Undated") < page.index("whenever")
     # the step sits right under its parent, though its own date is far later
     assert page.index("report") < page.index("step far away") < page.index("Later")
+    indented = 'style="padding-left:28px"><a href="/tasks/'
+    assert f'{indented}{step}"' in page and f'{indented}{parent}"' not in page
     assert day(40) in page and "CHEM 101" in page and "P1" in page
     assert "every Monday and Wednesday" in page
     assert "muted until" in page
@@ -131,6 +133,18 @@ def test_add_bad_input_is_400_and_keeps_values(client, bad):
             assert value in response.text
 
 
+def test_rejected_date_is_visible_in_a_text_box(client):
+    # a type="date" box renders a malformed value as blank, hiding what the user typed
+    page = client.post("/tasks", data=form(due_date="2026-13-45")).text
+    assert 'type="text" aria-label="due date" value="2026-13-45"' in page
+    assert 'type="date" aria-label="due date" value=""' in client.get("/tasks").text
+
+
+def test_tasks_nav_link_follows_agenda(client):
+    page = client.get("/tasks").text
+    assert page.index('href="/agenda"') < page.index('href="/tasks"') < page.index('href="/jobs"')
+
+
 def test_bad_subtask_keeps_values_on_parent_page(client):
     parent = store.add("parent")
     response = client.post("/tasks", data=form(title="step", parent_id=parent, due_time="10:00"))
@@ -170,21 +184,42 @@ def test_edit_stale_revision_without_field_changes_saves_no_rule(client):
     task_id = store.add("chore", repeat={"freq": "weekly", "weekdays": [0]})
     task = store.get(task_id)
     store.update(task_id, notes="voice")
-    data = edit_form(task, repeat="daily", every="1")
+    # the stale form carries voice's notes, so the only difference from the store is the rule
+    data = edit_form(task, notes="voice", repeat="daily", every="1")
     response = client.post(f"/tasks/{task_id}/edit", data=data)
     assert response.status_code == 409
     assert store.get_series(task.series_id).rule["freq"] == "weekly"
+    assert store.get(task_id).revision == task.revision + 1
+
+
+def test_edit_form_of_a_task_completed_by_voice_is_409_not_400(client):
+    task_id = store.add("chore", due_date=day(0), repeat={"freq": "daily"})
+    task = store.get(task_id)
+    store.complete(task_id)  # voice completes it after the page loaded
+    data = edit_form(task, repeat="daily", every="1")
+    assert client.post(f"/tasks/{task_id}/edit", data=data).status_code == 409
+
+
+def test_cleared_date_on_a_closed_occurrence_is_400(client):
+    task_id = store.add("chore", due_date=day(0), repeat={"freq": "daily"})
+    store.complete(task_id)
+    done = store.get(task_id)
+    response = client.post(f"/tasks/{task_id}/edit", data=edit_form(done, due_date=""))
+    assert response.status_code == 400
+    assert store.get(task_id).due_date == done.due_date
 
 
 def test_schedule_edit_moves_series(client):
-    task_id = store.add("chore", repeat={"freq": "weekly", "weekdays": [0]})
+    off_schedule = day(1) if day(1)[8:] != "15" else day(2)
+    task_id = store.add("chore", due_date=off_schedule, repeat={"freq": "daily"})
     task = store.get(task_id)
     page = client.get(f"/tasks/{task_id}").text
-    assert "every Monday" in page
+    assert "every day" in page
     data = edit_form(task, repeat="monthly", every="1", day_of_month="15")
     assert client.post(f"/tasks/{task_id}/edit", data=data).status_code == 303
     assert store.get_series(task.series_id).rule == {"freq": "monthly", "interval": 1, "day": 15}
-    assert store.get(task_id).due_date is not None
+    moved = store.get(task_id).due_date
+    assert moved != off_schedule and moved[8:] == "15" and moved >= day(0)
 
 
 def test_edit_bad_input_and_cleared_date_on_series(client):

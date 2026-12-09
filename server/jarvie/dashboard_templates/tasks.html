@@ -5,8 +5,8 @@
 <p>
   <input name="title" placeholder="title" aria-label="title" value="{{ f.title }}" required>
   <select name="kind" aria-label="kind">{% for k in kinds %}<option {{ 'selected' if f.kind == k }}>{{ k }}</option>{% endfor %}</select>
-  <input name="due_date" type="date" aria-label="due date" value="{{ f.due_date }}">
-  <input name="due_time" type="time" aria-label="due time" value="{{ f.due_time }}">
+  <input name="due_date" type="{{ input_type(f.due_date, 'date') }}" aria-label="due date" value="{{ f.due_date }}">
+  <input name="due_time" type="{{ input_type(f.due_time, 'time') }}" aria-label="due time" value="{{ f.due_time }}">
   <input name="priority" type="number" min="1" max="3" aria-label="priority (1 urgent, 3 low)" value="{{ f.priority }}" style="width:5em">
   <input name="course" placeholder="course" aria-label="course" value="{{ f.course }}">
 </p>
@@ -75,8 +75,8 @@
 <form method="post" action="/tasks">
   <input type="hidden" name="parent_id" value="{{ task.id }}">
   <input name="title" placeholder="new step" aria-label="step title" value="{{ step.title }}" required>
-  <input name="due_date" type="date" aria-label="step due date" value="{{ step.due_date }}">
-  <input name="due_time" type="time" aria-label="step due time" value="{{ step.due_time }}">
+  <input name="due_date" type="{{ input_type(step.due_date or '', 'date') }}" aria-label="step due date" value="{{ step.due_date }}">
+  <input name="due_time" type="{{ input_type(step.due_time or '', 'time') }}" aria-label="step due time" value="{{ step.due_time }}">
   <button>Add step</button>
 </form>
 {% endif %}
