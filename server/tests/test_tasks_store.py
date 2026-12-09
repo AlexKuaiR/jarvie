@@ -248,11 +248,18 @@ def test_update_revisions_and_conflict(temp_db):
     for op, result in (
         (lambda: complete(task_id), None),  # None: not recurring
         (lambda: mute(task_id, 2), True),
-        (lambda: cancel(task_id), None),
     ):
         before = get(task_id).revision
         assert op() is result
         assert get(task_id).revision == before + 1
+
+    completed = get(task_id)
+    assert cancel(task_id) is None
+    assert get(task_id) == completed
+
+    open_id = add("open")
+    assert cancel(open_id) is None
+    assert get(open_id).revision == 2
 
 
 def test_update_rejects_bad_fields_and_changes_nothing(temp_db):

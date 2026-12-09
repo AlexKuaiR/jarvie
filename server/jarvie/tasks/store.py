@@ -498,7 +498,7 @@ def complete(task_id: int, *, include_subtasks: bool = False) -> Task | None:
 
 
 def cancel(task_id: int, *, stop_series: bool = False) -> Task | None:
-    """Mark cancelled, with its open subtasks; raises TaskNotFound.
+    """Cancel an open task and its open subtasks; raises TaskNotFound.
 
     For a repeating task this skips one occurrence and returns the next, unless stop_series,
     which also ends the series and returns None.
@@ -508,7 +508,7 @@ def cancel(task_id: int, *, stop_series: bool = False) -> Task | None:
         open_ids = _open_subtasks(conn, task_id)
         for sub in open_ids:
             _mark(conn, sub, status="cancelled")
-        if r["status"] != "cancelled":
+        if r["status"] == "open":
             _mark(conn, task_id, status="cancelled")
         if stop_series and r["series_id"] is not None:
             # Stopping via an earlier occurrence also cancels the open one it led to.
@@ -546,15 +546,23 @@ def update_series(task_id: int, repeat: dict) -> Task:
             raise ValueError(f"task {task_id} is {r['status']}, not open")
         today = _today()
         due = date.fromisoformat(r["due_date"]) if r["due_date"] else today
-        if due < today or first_on_or_after(rule, due, due) != due:
-            due = first_on_or_after(rule, today, today)
-        due = _free_date(conn, r["series_id"], rule, due, due, task_id)
-        # The anchor becomes the due date, except that a yearly anchor still yielding it is kept:
-        # re-anchoring a Feb 29 series on its Feb 28 occurrence would lose the leap day.
-        s = conn.execute("SELECT anchor_date FROM task_series WHERE id = ?", (r["series_id"],))
-        old_anchor = date.fromisoformat(s.fetchone()[0])
-        keep = rule["freq"] == "yearly" and first_on_or_after(rule, old_anchor, due) == due
-        anchor = old_anchor if keep else due
+        series = conn.execute(
+            "SELECT rule, anchor_date FROM task_series WHERE id = ?", (r["series_id"],)
+        ).fetchone()
+        old_anchor = date.fromisoformat(series["anchor_date"])
+        yearly = rule["freq"] == "yearly"
+        if yearly and json.loads(series["rule"])["freq"] == "yearly":
+            # The yearly anchor supplies the month and day, including Feb 29.
+            anchor = old_anchor
+            if due < today or first_on_or_after(rule, anchor, due) != due:
+                due = first_on_or_after(rule, anchor, today)
+            due = _free_date(conn, r["series_id"], rule, anchor, due, task_id)
+        else:
+            if due < today or first_on_or_after(rule, due, due) != due:
+                due = first_on_or_after(rule, today, today)
+            due = _free_date(conn, r["series_id"], rule, due, due, task_id)
+            keep = yearly and first_on_or_after(rule, old_anchor, due) == due
+            anchor = old_anchor if keep else due
         conn.execute(
             "UPDATE task_series SET rule = ?, anchor_date = ?, updated_at = ? WHERE id = ?",
             (json.dumps(rule), anchor.isoformat(), _now(), r["series_id"]),
