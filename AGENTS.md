@@ -15,6 +15,8 @@
   pre-existing issues, and any live integrations that still need verification.
 - Keep PStack manual for ordinary narrow fixes. Use Serena for targeted symbol and reference
   navigation when available. Confirm the active project and keep its Docker snapshot read-only.
+- Keep agent-team documentation local and untracked using `.git/info/exclude`. Store run
+  briefs, gates, and review notes in `docs/agent-team-<run>/`.
 
 ## Protected data and actions
 
