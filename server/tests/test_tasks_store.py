@@ -220,6 +220,8 @@ def test_add_get_and_defaults(temp_db):
         {"due_date": "2026-01-05", "due_time": "9:00"},
         {"due_date": "2026-01-05", "due_time": "24:00"},
         {"due_date": "2026-01-05", "due_time": "09:60"},
+        {"due_date": "2026-01-05", "due_time": "0９:30"},  # fullwidth digit
+        {"due_date": "2026-01-0５"},
     ],
 )
 def test_bad_input_raises_and_writes_nothing(temp_db, kwargs):
@@ -411,3 +413,27 @@ def test_migration_check_failed_migration_exits_1(temp_db, tmp_path, monkeypatch
     assert migration_check.main([str(source)]) == 1
     out = capsys.readouterr().out
     assert "RuntimeError" in out and SECRET not in out
+
+
+def test_migration_check_cancelled_open_row_exits_1(temp_db, tmp_path, monkeypatch, capsys):
+    source = tmp_path / "backup.db"
+    make_legacy(source)
+    real_copy = store._copy_deadlines
+
+    def lossy_copy(conn, now):
+        real_copy(conn, now)
+        conn.execute("UPDATE tasks SET status = 'cancelled' WHERE status = 'open' AND id = 7")
+
+    monkeypatch.setattr(store, "_copy_deadlines", lossy_copy)
+    assert migration_check.main([str(source)]) == 1
+    assert "MISMATCH" in capsys.readouterr().out
+
+
+def test_migration_check_special_chars_and_restores_db_path(temp_db, tmp_path, capsys):
+    source = tmp_path / "backup#1 ?x.db"
+    make_legacy(source)
+    path_before = db.DB_PATH
+    assert migration_check.main([str(source)]) == 0
+    assert "OK" in capsys.readouterr().out
+    assert not (tmp_path / "backup").exists()
+    assert db.DB_PATH == path_before

@@ -171,7 +171,7 @@ def _migrate(conn: Connection) -> None:
 
 
 def _check_date(value: str) -> None:
-    if not (isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
+    if not (isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value, re.ASCII)):
         raise ValueError("dates must be YYYY-MM-DD")
     date.fromisoformat(value)  # rejects 2026-02-30
 
@@ -188,7 +188,7 @@ def _check_fields(fields: dict) -> None:
         _check_date(fields["due_date"])
     due_time = fields.get("due_time")
     if due_time is not None and not (
-        isinstance(due_time, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", due_time)
+        isinstance(due_time, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", due_time, re.ASCII)
     ):
         raise ValueError("due_time must be HH:MM")
 

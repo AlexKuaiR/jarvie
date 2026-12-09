@@ -16,7 +16,7 @@ from .. import db
 
 
 def _copy(source: Path, dest: Path) -> None:
-    src = sqlite3.connect(f"file:{source.resolve()}?mode=ro", uri=True)
+    src = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
     try:
         out = sqlite3.connect(dest)
         try:
@@ -27,11 +27,11 @@ def _copy(source: Path, dest: Path) -> None:
         src.close()
 
 
-def _counts(conn: sqlite3.Connection, table: str, completed: str) -> dict:
-    """Row counts per state plus the id range. `completed` is the table's done-test."""
+def _counts(conn: sqlite3.Connection, table: str, completed: str, open_: str) -> dict:
+    """Row counts per state plus the id range, using the table's own done/open tests."""
     where = {
         "completed": completed,
-        "open": f"NOT ({completed})",
+        "open": open_,
         "muted": "muted_until IS NOT NULL",
     }
     counts = {
@@ -66,6 +66,14 @@ def main(argv: list[str] | None = None) -> int:
 
     from . import store  # imported late so db.DB_PATH is redirected before any connection
 
+    saved_path = db.DB_PATH
+    try:
+        return _run(source, store)
+    finally:
+        db.DB_PATH = saved_path
+
+
+def _run(source: Path, store) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / "check.db"
         _copy(source, copy)
@@ -76,12 +84,12 @@ def main(argv: list[str] | None = None) -> int:
             raw.close()
             print("no deadlines table: nothing to migrate (fresh or already migrated)")
             return 0
-        before = _counts(raw, "deadlines", "completed_at IS NOT NULL")
+        before = _counts(raw, "deadlines", "completed_at IS NOT NULL", "completed_at IS NULL")
         raw.close()
 
         try:
             with store._read() as conn:  # opening the store runs the migration
-                after = _counts(conn, "tasks", "status = 'done'")
+                after = _counts(conn, "tasks", "status = 'done'", "status = 'open'")
                 legacy_left = _exists(conn, "deadlines")
         except Exception as e:  # the store already logged the type and row count
             print(f"migration failed: {type(e).__name__}; the source file was not touched")
