@@ -32,7 +32,7 @@ def parse_rule(obj: dict) -> dict:
         raise ValueError(f"freq must be one of {FREQS}")
     unknown = set(obj) - {"freq", "interval"} - _EXTRA[freq]
     if unknown:
-        raise ValueError(f"unknown keys for a {freq} rule: {sorted(unknown)}")
+        raise ValueError(f"unknown keys for a {freq} rule: {sorted(unknown, key=repr)}")
     interval = obj.get("interval", 1)
     if not _is_int(interval) or interval < 1:
         raise ValueError("interval must be an integer >= 1")

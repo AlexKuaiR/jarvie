@@ -99,6 +99,7 @@ def test_parse_rule_normalizes():
         {"freq": "daily", "until": "2027-01-01"},
         {"freq": "daily", "weekdays": [1]},
         {"freq": "yearly", "day": 3},
+        {"freq": "daily", "extra": 1, 7: 1},
         "daily",
     ],
 )
@@ -317,6 +318,18 @@ def test_cancel_stop_series(today, temp_db):
     assert series_tasks(temp_db, series_id) == [("2026-06-15", "cancelled")]
 
 
+def test_cancel_stop_series_via_earlier_occurrence(today, temp_db):
+    monday = add("a", due_date="2026-06-15", repeat=MONDAYS)
+    nxt = cancel(monday)
+    assert nxt is not None
+    assert cancel(monday, stop_series=True) is None
+    assert get_series(nxt.series_id).active is False
+    assert series_tasks(temp_db, nxt.series_id) == [
+        ("2026-06-15", "cancelled"),
+        ("2026-06-22", "cancelled"),
+    ]
+
+
 def test_complete_after_external_change_skips_taken_dates(today, temp_db):
     # A done occurrence already holds the next date (e.g. after a rule change), so the new
     # occurrence moves past it instead of being dropped by the unique index.
@@ -354,6 +367,22 @@ def test_update_series_moves_off_schedule_date(today):
 def test_update_series_moves_past_date(today):
     task_id = add("a", due_date="2026-06-01", repeat=MONDAYS)  # on schedule but past
     assert update_series(task_id, MONDAYS).due_date == "2026-06-15"
+
+
+def test_update_series_keeps_yearly_feb_29_anchor(monkeypatch, temp_db):
+    monkeypatch.setattr(store, "_today", lambda: date(2028, 2, 1))
+    first = add("leap", due_date="2028-02-29", repeat={"freq": "yearly"})
+    occurrence = complete(first)
+    assert occurrence is not None and occurrence.due_date == "2029-02-28"
+    monkeypatch.setattr(store, "_today", lambda: date(2029, 2, 1))
+    t = update_series(occurrence.id, {"freq": "yearly"})
+    assert t.due_date == "2029-02-28"
+    assert get_series(t.series_id).anchor_date == "2028-02-29"
+    nxt = t
+    for _ in range(3):
+        nxt = complete(nxt.id)
+        assert nxt is not None
+    assert nxt.due_date == "2032-02-29"
 
 
 def test_update_series_rejects_non_series_and_bad_rule(today):
@@ -494,6 +523,17 @@ def test_update_series_rolls_back_rule(today, temp_db):
     assert get_series(get(task_id).series_id).rule["freq"] == "weekly"
 
 
+def test_cancel_stop_series_rolls_back(today, temp_db):
+    task_id = add("a", due_date="2026-06-15", repeat=MONDAYS)
+    series_id = get(task_id).series_id
+    fail_on(temp_db, "UPDATE ON task_series")
+    with pytest.raises(sqlite3.DatabaseError):
+        cancel(task_id, stop_series=True)
+    t = get(task_id)
+    assert (t.status, t.revision) == ("open", 1)
+    assert get_series(series_id).active is True
+
+
 # ---- deadlines wrapper ----
 
 
@@ -502,3 +542,10 @@ def test_deadlines_complete_returns_bool(today):
     assert deadlines.complete(item) is True
     assert deadlines.complete(item) is True  # already done: still exists
     assert deadlines.complete(9999) is False
+
+
+def test_deadlines_complete_with_open_subtask_returns_false(today):
+    item = deadlines.add("Project", "2026-06-20")
+    sub = add("draft", parent_id=item)
+    assert deadlines.complete(item) is False
+    assert (get(item).status, get(sub).status) == ("open", "open")

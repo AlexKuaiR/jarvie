@@ -511,6 +511,11 @@ def cancel(task_id: int, *, stop_series: bool = False) -> Task | None:
         if r["status"] != "cancelled":
             _mark(conn, task_id, status="cancelled")
         if stop_series and r["series_id"] is not None:
+            # Stopping via an earlier occurrence also cancels the open one it led to.
+            for (other,) in conn.execute(
+                "SELECT id FROM tasks WHERE series_id = ? AND status = 'open'", (r["series_id"],)
+            ).fetchall():
+                _mark(conn, other, status="cancelled")
             conn.execute(
                 "UPDATE task_series SET active = 0, updated_at = ? WHERE id = ?",
                 (_now(), r["series_id"]),
@@ -544,9 +549,15 @@ def update_series(task_id: int, repeat: dict) -> Task:
         if due < today or first_on_or_after(rule, due, due) != due:
             due = first_on_or_after(rule, today, today)
         due = _free_date(conn, r["series_id"], rule, due, due, task_id)
+        # The anchor becomes the due date, except that a yearly anchor still yielding it is kept:
+        # re-anchoring a Feb 29 series on its Feb 28 occurrence would lose the leap day.
+        s = conn.execute("SELECT anchor_date FROM task_series WHERE id = ?", (r["series_id"],))
+        old_anchor = date.fromisoformat(s.fetchone()[0])
+        keep = rule["freq"] == "yearly" and first_on_or_after(rule, old_anchor, due) == due
+        anchor = old_anchor if keep else due
         conn.execute(
             "UPDATE task_series SET rule = ?, anchor_date = ?, updated_at = ? WHERE id = ?",
-            (json.dumps(rule), due.isoformat(), _now(), r["series_id"]),
+            (json.dumps(rule), anchor.isoformat(), _now(), r["series_id"]),
         )
         _mark(conn, task_id, due_date=due.isoformat())
         task = _decode(_row(conn, task_id))
