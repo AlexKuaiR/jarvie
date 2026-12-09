@@ -3,7 +3,6 @@ from datetime import date, datetime, time
 
 import pytest
 
-from jarvie import deadlines
 from jarvie.config import TZ
 from jarvie.tasks import (
     OpenSubtasks,
@@ -552,20 +551,3 @@ def test_cancel_stop_series_rolls_back(today, temp_db):
     t = get(task_id)
     assert (t.status, t.revision) == ("open", 1)
     assert get_series(series_id).active is True
-
-
-# ---- deadlines wrapper ----
-
-
-def test_deadlines_complete_returns_bool(today):
-    item = deadlines.add("Midterm", "2026-06-20")
-    assert deadlines.complete(item) is True
-    assert deadlines.complete(item) is True  # already done: still exists
-    assert deadlines.complete(9999) is False
-
-
-def test_deadlines_complete_with_open_subtask_returns_false(today):
-    item = deadlines.add("Project", "2026-06-20")
-    sub = add("draft", parent_id=item)
-    assert deadlines.complete(item) is False
-    assert (get(item).status, get(sub).status) == ("open", "open")

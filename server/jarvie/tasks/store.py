@@ -1,4 +1,4 @@
-"""One store for tasks, exams, assignments and personal deadlines.
+"""One store for tasks, exams, assignments and personal to-dos.
 
 Each mutation runs in one BEGIN IMMEDIATE transaction and bumps `revision`. Opening the store
 also migrates the legacy `deadlines` table into `tasks` (see _migrate). Task text is never

@@ -5,9 +5,13 @@ from urllib.parse import urlsplit
 
 from loguru import logger
 
-from . import calendar, deadlines, jobs
+from . import calendar, jobs
 from .career import postings
 from .config import TZ
+from .tasks import list_tasks
+from .tasks.tools import item_dict, undated_tasks
+
+UNDATED_LIMIT = 3
 
 
 def _calendar_item(event: dict, today: date) -> dict:
@@ -37,17 +41,22 @@ def daily_briefing(days: int = 1, *, now: datetime | None = None) -> dict:
     now = (now or datetime.now(TZ)).astimezone(TZ)
     today = now.date()
     last_day = today + timedelta(days=days - 1)
-    personal = deadlines.upcoming(days=days - 1, now=now)
+    personal = list_tasks(
+        start=today.isoformat(), end=last_day.isoformat(), include_muted=False, now=now
+    )
     applications = postings.reminder_deadlines(today, last_day)
     items = [
         {
-            **item,
-            "source": "deadline",
-            "title": item["name"],
-            "day": item["date"],
+            "source": "task",
+            "id": task.id,
+            "title": task.title,
+            "day": task.due_date,
             "all_day": True,
+            "priority": task.priority,
+            "due_time": task.due_time,
+            "parent_id": task.parent_id,
         }
-        for item in personal
+        for task in personal
     ] + [
         {
             "source": "application",
@@ -84,7 +93,8 @@ def daily_briefing(days: int = 1, *, now: datetime | None = None) -> dict:
         "date": today.isoformat(),
         "days": days,
         "items": items,
-        "overdue": deadlines.overdue(now=now),
+        "overdue": [item_dict(t, today) for t in list_tasks(overdue_before=today.isoformat())],
+        "undated": [item_dict(t, today) for t in undated_tasks(UNDATED_LIMIT)],
         "jobs": recent_jobs,
         "calendar_available": calendar_available,
     }

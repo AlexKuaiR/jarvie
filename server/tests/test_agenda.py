@@ -3,7 +3,7 @@ from datetime import datetime
 import pytest
 from fastapi.testclient import TestClient
 
-from jarvie import agenda, calendar, deadlines, jobs
+from jarvie import agenda, calendar, jobs, tasks
 from jarvie.career import postings
 from jarvie.config import TZ
 from jarvie.dashboard import create_app
@@ -13,7 +13,7 @@ pytestmark = pytest.mark.usefixtures("temp_db")
 
 def test_agenda_combines_sources_preserving_dates_and_application_state(monkeypatch):
     now = datetime(2026, 3, 8, 9, tzinfo=TZ)
-    deadlines.add("Assignment", "2026-03-08")
+    tasks.add("Assignment", due_date="2026-03-08", priority=1, due_time="14:00")
     tracked = postings.save("Example", "Intern", "manual", deadline="2026-03-08")
     past = postings.save("Past", "Role", "manual", deadline="2026-03-07")
     applied = postings.save("Applied", "Role", "manual", deadline="2026-03-08")
@@ -48,12 +48,18 @@ def test_agenda_combines_sources_preserving_dates_and_application_state(monkeypa
     day = agenda.daily_briefing(now=now)
     assert day["calendar_available"] is True
     assert [(i["source"], i["title"]) for i in day["items"]] == [
-        ("deadline", "Assignment"),
+        ("task", "Assignment"),
         ("application", "Intern at Example"),
         ("calendar", "Conference"),
         ("calendar", "Office hours"),
     ]
-    _, application, all_day, timed = day["items"]
+    task, application, all_day, timed = day["items"]
+    assert (task["day"], task["priority"], task["due_time"], task["parent_id"]) == (
+        "2026-03-08",
+        1,
+        "14:00",
+        None,
+    )
     assert application["id"] == tracked and application["href"] == f"/postings/{tracked}"
     assert (all_day["start"], all_day["end"]) == ("2026-03-08", "2026-03-09")
     assert all_day["href"].startswith("https://calendar.google.com/")
@@ -68,15 +74,20 @@ def test_agenda_combines_sources_preserving_dates_and_application_state(monkeypa
     assert [event["status"] for event in postings.history(past)] == ["interested"]
 
 
-def test_calendar_failure_keeps_local_items_and_deadline_reminder_rules(monkeypatch):
+def test_calendar_failure_keeps_local_items_and_task_reminder_rules(monkeypatch):
     now = datetime(2026, 3, 8, 9, tzinfo=TZ)
-    urgent = deadlines.add("Urgent", "2026-03-09")
-    later = deadlines.add("Muted", "2026-03-11")
-    overdue = deadlines.add("Late", "2026-03-07")
-    completed = deadlines.add("Done", "2026-03-08")
-    deadlines.mute(urgent)
-    deadlines.mute(later)
-    deadlines.complete(completed)
+    urgent = tasks.add("Urgent", due_date="2026-03-09")
+    later = tasks.add("Muted", due_date="2026-03-11")
+    overdue = tasks.add("Late", due_date="2026-03-07")
+    completed = tasks.add("Done", due_date="2026-03-08")
+    low = tasks.add("Chore", priority=3)
+    first = tasks.add("Sort me", priority=1)
+    tasks.add("Step", parent_id=first)
+    for extra in range(3):
+        tasks.add(f"Extra {extra}")
+    tasks.mute(urgent, 3)
+    tasks.mute(later, 3)
+    tasks.complete(completed)
 
     def offline(*_):
         raise ConnectionError("calendar unavailable")
@@ -85,13 +96,22 @@ def test_calendar_failure_keeps_local_items_and_deadline_reminder_rules(monkeypa
     day = agenda.daily_briefing(7, now=now)
     assert day["calendar_available"] is False
     assert [item["id"] for item in day["items"]] == [urgent]
-    assert [item["id"] for item in day["overdue"]] == [overdue]
+    assert [(i["id"], i["title"], i["due_date"]) for i in day["overdue"]] == [
+        (overdue, "Late", "2026-03-07")
+    ]
+    # Top 3 undated top-level tasks by priority, then id; the subtask is left out.
+    undated = [item["title"] for item in day["undated"]]
+    assert undated == ["Sort me", "Extra 0", "Extra 1"] and low not in [
+        item["id"] for item in day["undated"]
+    ]
 
 
 def test_dashboard_briefing_shows_persisted_results_and_links_older_jobs(monkeypatch):
     monkeypatch.setattr(calendar, "agenda_events", lambda *_: [])
     today = datetime.now(TZ).date().isoformat()
-    deadlines.add("Today’s assignment", today)
+    tasks.add("Today’s assignment", due_date=today)
+    tasks.add("Overdue chore", due_date="2020-01-01")
+    tasks.add("Floating chore")
     tracked = postings.save("Example", "Intern", "manual", deadline=today)
     postings.set_status(tracked, "interested")
     finished = jobs.enqueue("discover_postings")
@@ -103,6 +123,8 @@ def test_dashboard_briefing_shows_persisted_results_and_links_older_jobs(monkeyp
     response = web.get("/agenda")
     assert response.status_code == 200
     assert "Today’s assignment" in response.text
+    assert "Overdue chore" in response.text and "2020-01-01" in response.text
+    assert "Floating chore" in response.text
     assert f'href="/postings/{tracked}"' in response.text
     assert "Found 3 listings" in response.text
     assert "queued" in response.text

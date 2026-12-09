@@ -1,12 +1,13 @@
 import asyncio
+import re
 from datetime import datetime, timedelta
 
 import pytest
 from pipecat.processors.aggregators.llm_context import LLMContext
 
-from jarvie import calendar, deadlines, jobs, note, tools
+from jarvie import calendar, jobs, note, tasks, tools
 from jarvie.config import TZ
-from jarvie.db import connect
+from jarvie.tasks.tools import TASK_TOOLS
 
 pytestmark = pytest.mark.usefixtures("temp_db")
 
@@ -45,11 +46,6 @@ def test_tool_schemas_required_fields():
     assert required == {
         "get_events": [],
         "get_daily_briefing": [],
-        "get_deadlines": [],
-        "add_deadlines": ["name", "date"],
-        "complete_deadline": ["item_id"],
-        "mute_deadline": ["item_id"],
-        "update_deadline": ["item_id"],
         "get_note": [],
         "add_note": ["text"],
         "update_note": ["item_id"],
@@ -70,33 +66,58 @@ def test_briefing_none_when_nothing_due():
 
 
 def test_briefing_mentions_upcoming_item():
-    deadlines.add(name="Midterm 1", date=in_days(7))
-    deadlines.add(name="Midterm 2", date=in_days(8))
+    tasks.add("Midterm 1", due_date=in_days(7))
+    tasks.add("Midterm 2", due_date=in_days(8))
     brief = tools.briefing()
     assert brief is not None
     assert "Midterm 1" in brief
     assert "Midterm 2" not in brief
-    assert "mute_deadline" in brief
+    assert "mute_task" in brief
     # Finishing an upcoming item should complete it, not just mute it.
-    assert "complete_deadline" in brief
+    assert "complete_task" in brief
 
 
 def test_briefing_mentions_overdue_item():
-    deadlines.add(name="Chem homework", date=in_days(-3))
+    tasks.add("Chem homework", due_date=in_days(-3))
     brief = tools.briefing()
     assert "Chem homework" in brief
-    assert "complete_deadline" in brief
+    assert "complete_task" in brief
 
 
 def test_briefing_asks_to_mention_upcoming_alongside_overdue():
     # Regression: with both kinds present, only the overdue part told the model to
     # speak, so the upcoming item was never brought up.
-    deadlines.add(name="Chem homework", date=in_days(-3))
-    deadlines.add(name="Data 88 project", date=in_days(5))
+    tasks.add("Chem homework", due_date=in_days(-3))
+    tasks.add("Data 88 project", due_date=in_days(5))
     brief = tools.briefing()
     assert "Chem homework" in brief
     assert "Data 88 project" in brief
-    assert "Mention" in brief
+    assert "Mention at most the two most urgent" in brief
+
+
+def test_briefing_names_only_registered_tools():
+    tasks.add("Chem homework", due_date=in_days(-3))
+    tasks.add("Data 88 project", due_date=in_days(5))
+    registered = {f.__name__ for f in tools.ALL_TOOLS + TASK_TOOLS}
+    named = set(re.findall(r"\b[a-z_]+_task\b", tools.briefing()))
+    assert {"complete_task", "mute_task"} <= named <= registered
+
+
+def test_briefing_ranks_priority_one_first_then_soonest():
+    tasks.add("Later", due_date=in_days(2))
+    tasks.add("Soon", due_date=in_days(1))
+    tasks.add("Urgent far", due_date=in_days(6), priority=1)
+    brief = tools.briefing()
+    assert brief.index("Urgent far") < brief.index("Soon") < brief.index("Later")
+
+
+def test_briefing_hides_mute_unless_due_within_a_day():
+    later = tasks.add("Later one", due_date=in_days(5))
+    tomorrow = tasks.add("Tomorrow one", due_date=in_days(1))
+    tasks.mute(later, 3)
+    tasks.mute(tomorrow, 3)
+    brief = tools.briefing()
+    assert "Tomorrow one" in brief and "Later one" not in brief
 
 
 def test_reconnect_briefing_reports_job_counts_without_calendar_or_external_text(monkeypatch):
@@ -121,89 +142,11 @@ def test_daily_briefing_tool_returns_local_items_and_reports_calendar_failure(mo
         raise ConnectionError("calendar unavailable")
 
     monkeypatch.setattr(calendar, "agenda_events", offline)
-    item_id = deadlines.add("Assignment", in_days(0))
+    item_id = tasks.add("Assignment", due_date=in_days(0))
     result = call(tools.get_daily_briefing)
-    assert [(item["source"], item["id"]) for item in result["items"]] == [("deadline", item_id)]
+    assert [(item["source"], item["id"]) for item in result["items"]] == [("task", item_id)]
     assert result["calendar_available"] is False
     assert call(tools.get_daily_briefing, days=8) == {"error": "days must be between 1 and 7"}
-
-
-# --- deadline tools ----------------------------------------------------------
-
-
-def test_get_deadlines_empty():
-    assert call(tools.get_deadlines) == {"found": False, "items": [], "overdue": []}
-
-
-def test_add_deadlines_then_get():
-    result = call(tools.add_deadlines, name="Essay", date=in_days(3), kind="assignment")
-    assert result["added"] is True
-
-    got = call(tools.get_deadlines)
-    assert got["found"] is True
-    assert [(i["id"], i["name"], i["kind"]) for i in got["items"]] == [
-        (result["id"], "Essay", "assignment")
-    ]
-
-
-def test_get_deadlines_separates_overdue_from_upcoming():
-    late = deadlines.add(name="Chem homework", date=in_days(-2))
-    soon = deadlines.add(name="Essay", date=in_days(3))
-
-    got = call(tools.get_deadlines)
-    assert got["found"] is True
-    assert [i["id"] for i in got["items"]] == [soon]
-    assert [(i["id"], i["days_overdue"]) for i in got["overdue"]] == [(late, 2)]
-
-
-def test_get_deadlines_found_with_only_overdue():
-    deadlines.add(name="Chem homework", date=in_days(-1))
-    got = call(tools.get_deadlines)
-    assert got["found"] is True
-    assert got["items"] == []
-
-
-def test_complete_deadline_clears_overdue():
-    item_id = deadlines.add(name="Chem homework", date=in_days(-2))
-    assert call(tools.complete_deadline, item_id=item_id) == {"completed": True}
-    assert call(tools.get_deadlines)["overdue"] == []
-
-
-def test_add_deadlines_saves_prep_hours():
-    result = call(tools.add_deadlines, name="Final", date=in_days(5), prep_hours_needed=6.0)
-    # upcoming() doesn't return prep hours, so check the row directly.
-    with connect() as conn:
-        row = conn.execute(
-            "SELECT prep_hours_needed FROM tasks WHERE id = ?", (result["id"],)
-        ).fetchone()
-    assert row["prep_hours_needed"] == 6.0
-
-
-def test_mute_deadline_hides_it():
-    item_id = deadlines.add(name="Lab report", date=in_days(4))
-    assert call(tools.mute_deadline, item_id=item_id) == {"muted": True}
-    assert call(tools.get_deadlines)["found"] is False
-
-
-def test_complete_deadline_hides_it():
-    item_id = deadlines.add(name="Problem set", date=in_days(2))
-    assert call(tools.complete_deadline, item_id=item_id) == {"completed": True}
-    assert call(tools.get_deadlines)["found"] is False
-
-
-def test_unknown_id_reports_false():
-    assert call(tools.mute_deadline, item_id=9999) == {"muted": False}
-    assert call(tools.complete_deadline, item_id=9999) == {"completed": False}
-    assert call(tools.update_deadline, item_id=9999, date=in_days(1)) == {"updated": False}
-
-
-def test_update_deadline_without_name_keeps_name():
-    item_id = deadlines.add(name="Midterm 1", date="2099-01-10")
-
-    assert call(tools.update_deadline, item_id=item_id, date="2099-01-12") == {"updated": True}
-
-    items = deadlines.upcoming(days=365 * 100)
-    assert [(i["name"], i["date"]) for i in items] == [("Midterm 1", "2099-01-12")]
 
 
 # --- get_events (calendar faked out; no Google calls) ------------------------
