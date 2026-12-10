@@ -507,7 +507,13 @@ async def confirm_event_change(params: FunctionCallParams, change_id: int):
     try:
         change = await asyncio.to_thread(changes.apply, change_id)
     except (ValueError, calendar.CalendarError) as exc:
-        await params.result_callback({"error": str(exc)})
+        message = str(exc)
+        if message == changes.IN_PROGRESS:
+            message = (
+                "That change is already being applied. Don't say it failed; "
+                "check the calendar before saying it changed."
+            )
+        await params.result_callback({"error": message})
         return
     except Exception as exc:
         logger.error("calendar change {} failed: {}", change_id, type(exc).__name__)

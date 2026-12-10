@@ -1,6 +1,7 @@
 import logging
 import re
 import sqlite3
+import threading
 from datetime import timedelta
 
 import pytest
@@ -279,10 +280,44 @@ def test_an_interrupted_create_applied_again_leaves_one_event(fake):
     # Another process claimed the row and its insert reached Google before it died.
     set_status(change.id, "applying")
     calendar.create_event(event_id=change.event_id or "", title=TITLE, start=at(15), end=at(17))
-    applied = changes.apply(change.id, now=NOW)
+    applied = changes.apply(change.id, now=NOW + changes.CLAIM_LEASE + timedelta(seconds=1))
     assert applied.status == "applied"
     assert [k for k in fake.store if k.startswith("jarvie")] == [change.event_id]
     assert applied.result_etag == fake.store[change.event_id]["etag"]
+
+
+def test_overlapping_applies_of_a_create_insert_once(fake, monkeypatch):
+    change = propose_create()
+    inserting, release = threading.Event(), threading.Event()
+    real = fake.do_insert
+
+    def blocked(**kwargs):
+        inserting.set()
+        assert release.wait(5)
+        return real(**kwargs)
+
+    monkeypatch.setattr(fake, "do_insert", blocked)
+    first = threading.Thread(target=changes.apply, args=(change.id,), kwargs=dict(now=NOW))
+    first.start()
+    try:
+        assert inserting.wait(5)
+        with pytest.raises(ValueError, match=changes.IN_PROGRESS):
+            changes.apply(change.id, now=NOW)
+    finally:
+        release.set()
+        first.join(5)
+    assert len(fake.calls_to("insert")) == 1
+    assert changes.get(change.id).status == "applied"
+
+
+def test_a_crashed_create_claim_is_retried_only_after_the_lease(fake):
+    change = propose_create()
+    set_status(change.id, "applying")
+    second = timedelta(seconds=1)
+    with pytest.raises(ValueError, match=changes.IN_PROGRESS):
+        changes.apply(change.id, now=NOW + changes.CLAIM_LEASE - second)
+    assert fake.calls_to("insert") == []
+    assert changes.apply(change.id, now=NOW + changes.CLAIM_LEASE + second).status == "applied"
 
 
 PROPOSALS = {

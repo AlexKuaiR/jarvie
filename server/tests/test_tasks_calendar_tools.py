@@ -187,6 +187,20 @@ def test_expired_proposal_writes_nothing(monkeypatch, tmp_path):
     assert not fake.writes()
 
 
+def test_an_in_flight_change_is_not_reported_as_failed(monkeypatch, tmp_path):
+    setup_calendar(monkeypatch, tmp_path)
+    context = LLMContext()
+    change_id = propose_create(context)["change_id"]
+    say(context, "yes")
+
+    def in_flight(change_id):
+        raise ValueError(changes.IN_PROGRESS)
+
+    monkeypatch.setattr(changes, "apply", in_flight)
+    result = run(confirm_event_change, context, change_id=change_id)
+    assert "already being applied" in result["error"]
+
+
 def test_duplicate_confirmation_writes_once(monkeypatch, tmp_path):
     fake = setup_calendar(monkeypatch, tmp_path)
     context = LLMContext()

@@ -3,7 +3,8 @@
 propose() validates a change, records the event's etag and any conflicts, and stores it as
 `proposed` for EXPIRY. apply() claims it (proposed -> applying) in one transaction, calls the
 calendar outside it, and records `applied` or `failed`. A create carries a client event id
-chosen at proposal time, so retrying it never makes a second event. Event titles and
+chosen at proposal time, so retrying it never makes a second event. A create is retried only
+once nobody holds it: its call failed transiently, or CLAIM_LEASE passed. Event titles and
 descriptions are never logged, only ids, actions and counts.
 """
 
@@ -27,6 +28,7 @@ from .recurrence import parse_rule
 log = logging.getLogger(__name__)
 
 EXPIRY = timedelta(minutes=10)
+CLAIM_LEASE = timedelta(minutes=5)
 ACTIONS = ("create", "update", "delete")
 SCOPES = ("instance", "series")
 IN_PROGRESS = "this change is already in progress or was interrupted; check the calendar"
@@ -369,10 +371,11 @@ def _transient(error: Exception) -> bool:
 def apply(change_id: int, *, now: datetime | None = None) -> Change:
     """Apply a proposed change. Applying an applied change returns it unchanged.
 
-    Raises ValueError for a failed, expired or interrupted change. A failed call is recorded
-    and re-raised: as `failed`, or left `applying` when a timeout may have reached Google.
+    Raises ValueError for a failed, expired, in-flight or interrupted change. A failed call is
+    recorded and re-raised: as `failed`, or left `applying` when a timeout may have reached Google.
     """
     now = now or datetime.now(TZ)
+    retaken = False
     with _write() as conn:
         r = _row(conn, change_id)
         expired = _expired(r, now)
@@ -386,6 +389,17 @@ def apply(change_id: int, *, now: datetime | None = None) -> Change:
                 "UPDATE calendar_changes SET status = 'applying', updated_at = ? WHERE id = ?",
                 (now.isoformat(), change_id),
             )
+        elif r["status"] == "applying" and r["action"] == "create":
+            # error NULL means in flight or crashed; julianday compares across UTC offsets.
+            retaken = (
+                conn.execute(
+                    "UPDATE calendar_changes SET error = NULL, updated_at = ? "
+                    "WHERE id = ? AND status = 'applying' "
+                    "AND (error IS NOT NULL OR julianday(updated_at) < julianday(?))",
+                    (now.isoformat(), change_id, (now - CLAIM_LEASE).isoformat()),
+                ).rowcount
+                == 1
+            )
         change = _decode(r)
     if expired:
         raise ValueError(f"change {change_id} is expired; propose it again")
@@ -393,8 +407,8 @@ def apply(change_id: int, *, now: datetime | None = None) -> Change:
         return change
     if change.status in ("failed", "expired"):
         raise ValueError(f"change {change_id} is {change.status}; propose it again")
-    if change.status == "applying" and change.action != "create":
-        # A create is safe to repeat (client id plus 409 read-back); an edit or delete isn't.
+    if change.status == "applying" and not retaken:
+        # Only a create is ever retaken (client id plus 409 read-back); an edit or delete isn't.
         raise ValueError(IN_PROGRESS)
 
     try:

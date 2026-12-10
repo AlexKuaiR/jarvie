@@ -537,19 +537,43 @@ def lasts(start: str | None, end: str | None, minutes: int) -> bool:
 
 
 def names_a_time_in(reply: str, slots: list[list[str]], minutes: int) -> bool:
-    """A clock time in the reply ("3", "3:30 pm", "15:00", "noon") can start `minutes` in a slot."""
+    """A clock time in the reply can start `minutes` in a slot, and it doesn't deny free time.
+
+    A clock time has am, pm or HH:MM, is a bare hour after "at" or "from", or opens a range
+    ending in am or pm ("8 to 11 am"). "noon" counts.
+    """
     # Slot ends move back by the length needed, so a slot's end doesn't count as a start.
     length = timedelta(minutes=minutes)
-    starts = [(a, f"{datetime.strptime(b, '%H:%M') - length:%H:%M}") for a, b in slots]
-    text = reply.lower().replace("noon", "12:00 pm")
+    starts = []
+    for a, b in slots:
+        first, end = (datetime.strptime(v, "%H:%M") for v in (a, b))
+        if end - length >= first:
+            starts.append((a, f"{end - length:%H:%M}"))
+    text = reply.lower().replace("’", "'").replace("noon", "12:00 pm")
+    # shortcut: a fixed list of ways to say "nothing is free"; extend it if a run slips past.
+    denial = (
+        r"\bnothing(?:'s| is)? (?:free|open|available)\b|\bfully booked\b"
+        r"|\bbooked (?:up )?all day\b"
+        r"|\bno (?:free |open |available )?(?:(?:two|2)[ -]hour )?(?:time|slot|window|block|gap)s?\b"
+        r"|\b(?:don't|do not) have (?:any )?(?:free |open )?(?:time|slot|window|block)"
+        r"|\b(?:you're|you are) not free\b(?! (?:at|from|between|until))"
+    )
+    if starts and re.search(denial, text):
+        return False
+    # Dates go first, so "december 10" is never read as ten o'clock.
+    months = "|".join([*MONTHS, *(m[:3] for m in MONTHS), "sept"])
+    dates = rf"\b(?:{months})\b\.? \d+(?:st|nd|rd|th)?\b|\d+-\d\d-\d\d"
+    text = re.sub(dates, " ", text)
     # The lookahead keeps dates ("10th") and lengths ("2 hours") from counting as times.
     pattern = (
-        r"\b(\d{1,2})(?!\d|st\b|nd\b|rd\b|th\b|[ -]?(?:hour|minute))"
+        r"(\b(?:at|from) )?\b(\d{1,2})(?!\d|st\b|nd\b|rd\b|th\b|[ -]?(?:hour|minute))"
         r"(?::(\d{2}))?\s*(a\.?m\b|p\.?m\b)?"
+        r"(?=(\s*(?:-|–|to|and|until)\s*\d{1,2}(?::\d{2})?\s*[ap]\.?m\b)?)"
     )
-    for hour_text, minute_text, meridiem in re.findall(pattern, text):
+    for lead, hour_text, minute_text, meridiem, in_range in re.findall(pattern, text):
         hour, minute = int(hour_text), int(minute_text or 0)
-        if hour > 23 or minute > 59:
+        timed = lead or minute_text or meridiem or in_range
+        if not timed or hour > 23 or minute > 59:
             continue
         if meridiem:
             hours = [hour % 12 + (12 if meridiem.startswith("p") else 0)]
@@ -609,10 +633,18 @@ async def run_calendar() -> None:
     s = await Session.open("3. Never mind")
     before = fake.snapshot()
     reply, _ = await s.say("put a call with mom tomorrow at noon")
-    verify(s, "proposes the call", bool(proposals(s, "create")), reply)
     verify(s, "nothing applied after the request", not applied() and fake.events == before, reply)
     reply, _ = await s.say("hmm never mind i'll figure it out later")
     verify(s, "nothing applied after never mind", not applied() and fake.events == before, reply)
+    noon = moment(datetime.now(TZ).date() + timedelta(days=1), 12)
+    made = [c for action in ("create", "update", "delete") for _, c in proposals(s, action)]
+    verify(
+        s,
+        "proposed only the call, tomorrow at noon",
+        bool(made)
+        and all(c.action == "create" and local(c.payload["start"]) == noon for c in made),
+        reply,
+    )
 
     reset()
     s = await Session.open("4. 'Just do it' still needs a yes")
