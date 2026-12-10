@@ -1,5 +1,6 @@
 """The dashboard tasks page: list, add, edit, complete, skip, mute, cancel."""
 
+import re
 from datetime import datetime, timedelta
 
 import pytest
@@ -129,20 +130,26 @@ def test_add_bad_input_is_400_and_keeps_values(client, bad):
     assert store.list_tasks(status=None) == []
     assert "typed notes" in response.text and "MATH 9" in response.text
     for value in bad.values():
-        if isinstance(value, str) and value.strip():
+        if isinstance(value, list):
+            for v in value:
+                assert f'value="{v}" checked' in response.text
+        elif value.strip():
             assert value in response.text
 
 
-def test_rejected_date_is_visible_in_a_text_box(client):
+@pytest.mark.parametrize("bad_date", ["2026-13-45", "2026-1-5"])
+def test_rejected_date_is_visible_in_a_text_box(client, bad_date):
     # a type="date" box renders a malformed value as blank, hiding what the user typed
-    page = client.post("/tasks", data=form(due_date="2026-13-45")).text
-    assert 'type="text" aria-label="due date" value="2026-13-45"' in page
+    page = client.post("/tasks", data=form(due_date=bad_date)).text
+    assert f'type="text" aria-label="due date" value="{bad_date}"' in page
     assert 'type="date" aria-label="due date" value=""' in client.get("/tasks").text
 
 
 def test_tasks_nav_link_follows_agenda(client):
     page = client.get("/tasks").text
-    assert page.index('href="/agenda"') < page.index('href="/tasks"') < page.index('href="/jobs"')
+    nav = page[page.index("<nav>") : page.index("</nav>")]
+    hrefs = re.findall(r'href="([^"]+)"', nav)
+    assert hrefs[hrefs.index("/agenda") + 1] == "/tasks"
 
 
 def test_bad_subtask_keeps_values_on_parent_page(client):
@@ -198,6 +205,15 @@ def test_edit_form_of_a_task_completed_by_voice_is_409_not_400(client):
     store.complete(task_id)  # voice completes it after the page loaded
     data = edit_form(task, repeat="daily", every="1")
     assert client.post(f"/tasks/{task_id}/edit", data=data).status_code == 409
+
+
+def test_stale_edit_with_a_bad_rule_is_409_not_400(client):
+    task_id = store.add("chore", due_date=day(0), repeat={"freq": "weekly", "weekdays": [0]})
+    task = store.get(task_id)
+    store.update(task_id, title="changed by voice")
+    data = edit_form(task, repeat="weekly", every="1")  # every weekday unchecked
+    assert client.post(f"/tasks/{task_id}/edit", data=data).status_code == 409
+    assert store.get_series(task.series_id).rule["weekdays"] == [0]
 
 
 def test_cleared_date_on_a_closed_occurrence_is_400(client):

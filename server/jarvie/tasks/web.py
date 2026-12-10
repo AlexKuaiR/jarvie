@@ -103,11 +103,13 @@ def _values(task: store.Task, rule: dict | None) -> dict:
 def _input_type(value: str | None, kind: str) -> str:
     """A date or time input shows nothing for a malformed value, so a rejected one gets a text box."""
     value = value or ""  # templates pass an undefined value for a blank form
+    fmt = "%Y-%m-%d" if kind == "date" else "%H:%M"
     try:
-        datetime.strptime(value, "%Y-%m-%d" if kind == "date" else "%H:%M")
+        # round-trip: strptime accepts unpadded "2026-1-5", which the date box can't show
+        valid = datetime.strptime(value, fmt).strftime(fmt) == value
     except ValueError:
-        return "text" if value else kind
-    return kind
+        valid = False
+    return kind if valid or not value else "text"
 
 
 def _is_muted(task: store.Task, now: datetime) -> bool:
@@ -284,14 +286,14 @@ def add_routes(app: FastAPI) -> None:
                 revision = int(form_revision)
             except ValueError:
                 raise ValueError("the form has no revision; reload the page") from None
-            # Everything is parsed and checked before the first write, so bad input saves nothing.
-            fields, rule = _parse(raw)
-            # A stale form must report a conflict, not a 400 from the status rules below (voice
-            # may have completed the task since). store.update re-checks atomically.
+            # A stale form must report a conflict, not a 400 from parsing or the status rules
+            # below (voice may have completed the task since). store.update re-checks atomically.
             # shortcut: a check-then-act race window between this read and update_series;
             # close it if update_series ever takes expected_revision
             if task.revision != revision:
                 raise store.TaskConflict(STALE)
+            # Everything is parsed and checked before the first write, so bad input saves nothing.
+            fields, rule = _parse(raw)
             if rule is not None and not repeating:
                 raise ValueError("only an open recurring task can change its schedule")
             if repeating and rule is None:
