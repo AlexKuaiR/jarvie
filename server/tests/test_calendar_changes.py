@@ -343,6 +343,21 @@ def test_a_timed_out_create_is_applied_again_into_one_event(fake):
     assert [k for k in fake.store if k.startswith("jarvie")] == [change.event_id]
 
 
+def test_a_create_whose_read_back_hits_a_5xx_stays_applying_then_applies(fake):
+    change = propose_create()
+    fake.fail["insert"] = ["timeout_after_save"]  # saved; the retry then gets 409
+    fake.fail["get"] = [503]  # and the 409 read-back fails
+    with pytest.raises(calendar.HttpError):
+        changes.apply(change.id, now=NOW)
+    row = changes.get(change.id)
+    assert (row.status, row.error) == ("applying", "HttpError 503")
+
+    applied = changes.apply(change.id, now=NOW)
+    assert (applied.status, applied.error) == ("applied", None)
+    assert [k for k in fake.store if k.startswith("jarvie")] == [change.event_id]
+    assert applied.result_etag == fake.store[change.event_id]["etag"]
+
+
 def test_a_credential_refresh_failure_marks_the_change_failed(fake, tmp_path, monkeypatch):
     change = PROPOSALS["update"]()
     write_token(tmp_path / "token.json", EVENTS, expiry="2000-01-01T00:00:00Z")

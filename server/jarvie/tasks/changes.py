@@ -360,6 +360,12 @@ def _error_text(error: Exception) -> str:
     return type(error).__name__
 
 
+def _transient(error: Exception) -> bool:
+    if isinstance(error, HttpError):
+        return error.resp.status == 429 or error.resp.status >= 500
+    return isinstance(error, OSError)
+
+
 def apply(change_id: int, *, now: datetime | None = None) -> Change:
     """Apply a proposed change. Applying an applied change returns it unchanged.
 
@@ -393,16 +399,17 @@ def apply(change_id: int, *, now: datetime | None = None) -> Change:
 
     try:
         etag = _run(change)
-    except OSError as error:
-        # A timeout or dropped connection may have reached Google, so the row stays applying:
-        # a create retries under its client id, and an edit or delete asks to check the calendar.
-        _set(change_id, ("applying",), error=_error_text(error))
-        log.warning("calendar change %s interrupted: %s", change_id, type(error).__name__)
-        raise
     except Exception as error:
-        # Any other error (a refused call, a credential refresh failure) changed nothing.
-        _set(change_id, ("applying",), status="failed", error=_error_text(error))
-        log.warning("calendar change %s failed: %s", change_id, type(error).__name__)
+        if _transient(error):
+            # A timeout, dropped connection, 429 or 5xx may have reached Google, so the row
+            # stays applying: a create retries under its client id; an edit or delete asks to
+            # check the calendar.
+            _set(change_id, ("applying",), error=_error_text(error))
+            log.warning("calendar change %s interrupted: %s", change_id, type(error).__name__)
+        else:
+            # Any other error (a refused call, a credential refresh failure) changed nothing.
+            _set(change_id, ("applying",), status="failed", error=_error_text(error))
+            log.warning("calendar change %s failed: %s", change_id, type(error).__name__)
         raise
     # A racing apply of the same create may have recorded `failed`; the event exists, so say so.
     _set(change_id, ("applying", "failed"), status="applied", result_etag=etag, error=None)

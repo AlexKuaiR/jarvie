@@ -45,8 +45,8 @@ class FakeRequest:
 class FakeCalendar:
     """Events in a dict behind service.events().<method>(...).execute(num_retries=...).
 
-    fail[method] is a list consumed one per call: an HTTP status to raise, "timeout" to time out
-    before saving, or "timeout_after_save" to save and then time out.
+    fail[method] is a list consumed one per call: an HTTP status or HttpError to raise, "timeout"
+    to time out before saving, or "timeout_after_save" to save and then time out.
     """
 
     def __init__(self, events=()):
@@ -85,6 +85,8 @@ class FakeCalendar:
         failure = plan.pop(0) if plan else None
         if isinstance(failure, int):
             raise http_error(failure)
+        if isinstance(failure, HttpError):
+            raise failure
         if failure == "timeout":
             raise TimeoutError
         result = getattr(self, "do_" + method)(**kwargs)
@@ -265,6 +267,33 @@ def test_authorize_runs_the_browser_flow_once_and_saves_the_grant(
     assert json.loads((tmp_path / "token.json").read_text())["scopes"] == granted
     assert calendar.can_write() is writes
     assert calendar._service_cache is None
+
+
+def scope_error(reason: str) -> HttpError:
+    body = {"error": {"code": 403, "errors": [{"reason": reason}], "status": "PERMISSION_DENIED"}}
+    return HttpError(httplib2.Response({"status": 403}), json.dumps(body).encode())
+
+
+@pytest.mark.parametrize("reason", ["insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"])
+def test_a_403_for_a_missing_scope_on_any_write_is_not_authorized(tmp_path, monkeypatch, reason):
+    # The file lists calendar.events, but Google's grant (after a refresh) lacks it.
+    fake = setup_calendar(monkeypatch, tmp_path, EVENTS, [timed("lab", at(9), at(10))])
+    writes = {
+        "insert": lambda: calendar.create_event(
+            event_id="jarvie1abc", title="x", start=at(15), end=at(16)
+        ),
+        "patch": lambda: calendar.update_event("lab", expected_etag='"1"', title="y"),
+        "delete": lambda: calendar.delete_event("lab", expected_etag='"1"'),
+    }
+    for method, write in writes.items():
+        fake.fail[method] = [scope_error(reason)]
+        with pytest.raises(CalendarNotAuthorized, match=re.escape(calendar.AUTHORIZE_COMMAND)):
+            write()
+    assert list(fake.store) == ["lab"] and fake.store["lab"]["summary"] == "lab"
+
+    fake.fail["patch"] = [scope_error("forbidden")]  # any other 403 stays an HttpError
+    with pytest.raises(HttpError):
+        calendar.update_event("lab", expected_etag='"1"', title="y")
 
 
 def test_main_authorize_prints_can_write(tmp_path, monkeypatch, capsys):
@@ -449,6 +478,57 @@ def test_series_writes_check_the_master_etag(tmp_path, monkeypatch):
 
     calendar.delete_event("labs_w10", expected_etag='"master edited elsewhere"', scope="series")
     assert [kw["eventId"] for _, kw in fake.writes()] == ["labs"]
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ({"end": (11, 30)}, ((9, 0), (11, 30))),  # only end: the master's start stays
+        ({"start": (8, 0)}, ((8, 0), (9, 0))),  # only start: the master's hour-long duration
+    ],
+)
+def test_series_time_edit_takes_missing_sides_from_the_master(
+    tmp_path, monkeypatch, change, expected
+):
+    week10 = DAY + timedelta(weeks=9)
+    fake = setup_calendar(
+        monkeypatch,
+        tmp_path,
+        events=[
+            timed("labs", at(9), at(10), recurrence=["RRULE:FREQ=WEEKLY"]),
+            # This occurrence was moved to 10-11 on its own.
+            timed("labs_w10", at(10, day=week10), at(11, day=week10), recurringEventId="labs"),
+        ],
+    )
+    times = {side: at(*hm, day=week10) for side, hm in change.items()}
+    calendar.update_event(
+        "labs_w10", expected_etag=fake.store["labs"]["etag"], scope="series", **times
+    )
+    (patch,) = fake.calls_to("patch")
+    assert patch["eventId"] == "labs"
+    (sh, sm), (eh, em) = expected
+    assert patch["body"]["start"]["dateTime"] == at(sh, sm).isoformat()
+    assert patch["body"]["end"]["dateTime"] == at(eh, em).isoformat()
+
+
+def test_series_delete_counts_only_a_gone_master_as_deleted(tmp_path, monkeypatch):
+    fake, _ = weekly_series(monkeypatch, tmp_path)
+    master_etag = fake.store["labs"]["etag"]
+
+    fake.fail["get"] = [404]  # the selected occurrence is gone
+    with pytest.raises(ValueError, match="that occurrence is gone"):
+        calendar.delete_event("labs_w10", expected_etag=master_etag, scope="series")
+    fake.store["labs_w10"]["status"] = "cancelled"
+    with pytest.raises(ValueError, match="that occurrence is gone"):
+        calendar.delete_event("labs_w10", expected_etag=master_etag, scope="series")
+    assert "labs" in fake.store and fake.writes() == []
+
+    del fake.store["labs_w10"]["status"]
+    del fake.store["labs"]  # the master is gone: already deleted
+    assert calendar.delete_event("labs_w10", expected_etag=master_etag, scope="series") is None
+    fake.store["labs"] = {**timed("labs", at(9), at(10)), "status": "cancelled"}
+    assert calendar.delete_event("labs_w10", expected_etag=master_etag, scope="series") is None
+    assert fake.writes() == []
 
 
 def test_existing_all_day_events_are_not_written(tmp_path, monkeypatch):

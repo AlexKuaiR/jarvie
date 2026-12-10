@@ -174,6 +174,22 @@ def _status(error: HttpError) -> int:
     return error.resp.status
 
 
+_SCOPE_REASONS = (b"insufficientPermissions", b"ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+
+
+def _execute_write(request) -> dict:
+    """Execute an insert, patch or delete; a 403 for a missing scope is CalendarNotAuthorized.
+
+    can_write() trusts the token file, but a refresh can return a narrower grant than it lists.
+    """
+    try:
+        return request.execute(num_retries=2)
+    except HttpError as error:
+        if _status(error) == 403 and any(r in (error.content or b"") for r in _SCOPE_REASONS):
+            raise CalendarNotAuthorized() from error
+        raise
+
+
 def check_times(start: datetime, end: datetime) -> None:
     """Raise ValueError unless start and end are timezone-aware datetimes with end after start."""
     for value in (start, end):
@@ -222,10 +238,8 @@ def create_event(
     with _request_lock:
         service = _service()
         try:
-            e = (
-                service.events()
-                .insert(calendarId="primary", body=body, sendUpdates="none")
-                .execute(num_retries=2)
+            e = _execute_write(
+                service.events().insert(calendarId="primary", body=body, sendUpdates="none")
             )
         except HttpError as error:
             if _status(error) != 409:
@@ -261,18 +275,36 @@ def series_times(
 ) -> tuple[datetime, datetime]:
     """The master's new times for a time change made on one occurrence.
 
-    The master keeps its own date, so earlier occurrences stay; only the wall-clock times move.
+    A side the caller didn't give comes from the master, never from the occurrence, which may
+    have been moved on its own; the occurrence only anchors the same-day check. The master keeps
+    its own date, so earlier occurrences stay; only the wall-clock times move.
     """
-    new_start, new_end = new_times(occurrence, start, end)
-    local_start, local_end = new_start.astimezone(TZ), new_end.astimezone(TZ)
-    if local_start.date() != datetime.fromisoformat(occurrence["start"]).astimezone(TZ).date():
-        raise ValueError("a whole series can't move to another day; change its times only")
-    anchor = datetime.fromisoformat(master["start"]).astimezone(TZ).date()
-    end_day = anchor + (local_end.date() - local_start.date())
-    return (
-        datetime.combine(anchor, local_start.time(), TZ),
-        datetime.combine(end_day, local_end.time(), TZ),
-    )
+    occ_start, occ_end = (_local(occurrence[k]) for k in ("start", "end"))
+    master_start, master_end = (_local(master[k]) for k in ("start", "end"))
+    for given, current in ((start, occ_start), (end, occ_end)):
+        if given is None:
+            continue
+        if given.utcoffset() is None:
+            raise ValueError("start and end must be timezone-aware")
+        if given.astimezone(TZ).date() != current.date():
+            raise ValueError("a whole series can't move to another day; change its times only")
+    anchor = master_start.date()
+    if start is None:
+        new_start = master_start
+    else:
+        new_start = datetime.combine(anchor, start.astimezone(TZ).time(), TZ)
+    if end is None:
+        new_end = new_start + (master_end - master_start)
+    else:
+        local_end = end.astimezone(TZ)
+        end_day = anchor + (local_end.date() - occ_start.date())
+        new_end = datetime.combine(end_day, local_end.time(), TZ)
+    check_times(new_start, new_end)
+    return new_start, new_end
+
+
+def _local(value: str) -> datetime:
+    return datetime.fromisoformat(value).astimezone(TZ)
 
 
 def update_event(
@@ -311,10 +343,10 @@ def update_event(
             else:
                 new_start, new_end = new_times(_item(e), start, end)
             body["start"], body["end"] = _timed(new_start), _timed(new_end)
-        patched = (
-            service.events()
-            .patch(calendarId="primary", eventId=target["id"], body=body, sendUpdates="none")
-            .execute(num_retries=2)
+        patched = _execute_write(
+            service.events().patch(
+                calendarId="primary", eventId=target["id"], body=body, sendUpdates="none"
+            )
         )
     log.info("calendar event %s updated (scope=%s)", target["id"], scope)
     return _full_item(patched)
@@ -332,24 +364,46 @@ def new_times(
     return new_start, new_end
 
 
+def _get_live(service, event_id: str) -> dict | None:
+    """The event, or None when it is deleted (404 or 410) or cancelled."""
+    try:
+        e = _get(service, event_id)
+    except HttpError as error:
+        if _status(error) in _GONE:
+            return None
+        raise
+    return None if e.get("status") == "cancelled" else e
+
+
 def delete_event(event_id: str, *, expected_etag: str, scope: str = "instance") -> None:
-    """Delete after an etag check. An event that is already gone counts as deleted."""
+    """Delete after an etag check. The resource being deleted counts as deleted if it's gone.
+
+    For a series that resource is the master; a gone occurrence raises ValueError, because it
+    says nothing about whether the series still exists.
+    """
     _require_write()
+    if scope not in ("instance", "series"):
+        raise ValueError("scope must be 'instance' or 'series'")
     with _request_lock:
         service = _service()
-        try:
-            _, target = _locate(service, event_id, scope)
-        except HttpError as error:
-            if _status(error) in _GONE:
-                return
-            raise
-        if target.get("status") == "cancelled":
+        target = _get_live(service, event_id)
+        if scope == "series":
+            if target is None:
+                raise ValueError(
+                    "that occurrence is gone; delete the series from another occurrence"
+                )
+            if not target.get("recurringEventId"):
+                raise ValueError(f"event {event_id} doesn't repeat")
+            target = _get_live(service, target["recurringEventId"])
+        if target is None:
             return
         _check(target, expected_etag)
         try:
-            service.events().delete(
-                calendarId="primary", eventId=target["id"], sendUpdates="none"
-            ).execute(num_retries=2)
+            _execute_write(
+                service.events().delete(
+                    calendarId="primary", eventId=target["id"], sendUpdates="none"
+                )
+            )
         except HttpError as error:
             if _status(error) not in _GONE:
                 raise
