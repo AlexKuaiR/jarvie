@@ -197,7 +197,8 @@ def check_times(start: datetime, end: datetime) -> None:
             raise ValueError("all-day event writes aren't supported; give timed datetimes")
         if value.utcoffset() is None:
             raise ValueError("start and end must be timezone-aware")
-    if end <= start:
+    # as instants: two datetimes in one zone compare by wall clock, which ignores fold
+    if end.astimezone(timezone.utc) <= start.astimezone(timezone.utc):
         raise ValueError("end must be after start")
 
 

@@ -84,6 +84,7 @@
 
 {% if task.status == "open" %}
 <h4>Actions</h4>
+<p><a href="/tasks/{{ task.id }}/schedule">Schedule time</a></p>
 <form method="post" action="/tasks/{{ task.id }}/complete" class="inline"><button class="primary">Complete</button></form>
 {% if muted %}
 <form method="post" action="/tasks/{{ task.id }}/mute" class="inline"><input type="hidden" name="days" value="0"><button>Unmute</button></form>
@@ -134,6 +135,13 @@
 {% else %}
 <table>
   {% for r in flat %}{{ line(r) }}{% else %}<tr><td class="muted">No tasks.</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+{% if recent %}
+<h3>Recent calendar changes</h3>
+<table>
+  {% for c in recent %}<tr><td><a href="/calendar-changes/{{ c.id }}">{{ c.summary }}</a></td><td><span class="pill">{{ c.status }}</span></td><td class="muted">{{ stamp(c.created_at) }}</td></tr>{% endfor %}
 </table>
 {% endif %}
 {% endif %}
