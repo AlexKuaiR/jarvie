@@ -97,7 +97,7 @@ def test_agenda_events_follows_pages_and_keeps_event_references(monkeypatch):
     service = Mock(return_value=PagedService([]))
     monkeypatch.setattr(calendar, "_service", service)
     got = calendar.agenda_events(datetime(2099, 1, 10, tzinfo=TZ), datetime(2099, 1, 11, tzinfo=TZ))
-    service.assert_called_once_with(interactive=False)
+    service.assert_called_once_with()
     assert [(event["id"], event["href"]) for event in got] == [
         (event["id"], event["htmlLink"]) for event in events
     ]
