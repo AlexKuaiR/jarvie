@@ -1,15 +1,22 @@
-"""The dashboard tasks page: list, add, edit, complete, skip, mute, cancel."""
+"""The dashboard tasks page and the calendar change pages."""
 
 import re
 from datetime import datetime, timedelta
 
+import httplib2
 import pytest
 from fastapi.testclient import TestClient
+from googleapiclient.errors import HttpError
 
 from jarvie import calendar
 from jarvie import tasks as store
 from jarvie.config import TZ
 from jarvie.dashboard import create_app
+from jarvie.tasks import changes
+from tests.test_calendar_writes import DAY, at, setup_calendar, timed
+
+AGENDA_EVENTS = calendar.agenda_events  # saved before the client fixture stubs it
+SCRIPT = "<script>alert(1)</script>"
 
 
 @pytest.fixture
@@ -358,3 +365,164 @@ def test_unknown_id_redirects_with_error(client):
         assert response.status_code == 303
         assert response.headers["location"].startswith("/tasks?error=")
     assert "not found" in client.get("/tasks?error=task 999 not found").text
+
+
+@pytest.fixture
+def fake(client, monkeypatch, tmp_path):
+    """A fake calendar with one event, 10:00 to 11:00, whose title is markup."""
+    event = timed("busy", at(10), at(11), summary=SCRIPT)
+    fake = setup_calendar(monkeypatch, tmp_path, events=[event])
+    monkeypatch.setattr(calendar, "agenda_events", AGENDA_EVENTS)  # conflicts() reads the fake
+    return fake
+
+
+def slot(**kw) -> dict:
+    data = {"title": "study", "date": DAY.isoformat(), "start": "10:30", "duration": "60"}
+    return data | kw
+
+
+def schedule(client: TestClient, **kw) -> tuple[int, str]:
+    task_id = store.add("study", notes="private notes")
+    response = client.post(f"/tasks/{task_id}/schedule", data=slot(**kw))
+    assert response.status_code == 303
+    return task_id, response.headers["location"]
+
+
+def test_schedule_form_is_prefilled(client):
+    task_id = store.add("essay", due_date=day(3), due_time="14:30", prep_hours_needed=2.5)
+    page = client.get(f"/tasks/{task_id}/schedule").text
+    for value in ("essay", day(3), "14:30", "150"):
+        assert f'value="{value}"' in page
+    plain = store.add("plain", due_date=day(1))
+    page = client.get(f"/tasks/{plain}/schedule").text
+    assert 'value="60"' in page and re.search(r'aria-label="start time" value="\d\d:00"', page)
+    assert f'href="/tasks/{task_id}/schedule"' in client.get(f"/tasks/{task_id}").text
+
+
+def test_schedule_proposes_without_writing(client, fake):
+    task_id, location = schedule(client, location="library")
+    [change] = changes.recent()
+    assert location == f"/calendar-changes/{change.id}"
+    assert (change.status, change.task_id) == ("proposed", task_id)
+    assert change.payload["description"] == f"Task: http://localhost:7861/tasks/{task_id}"
+    assert change.payload["end"] == at(11, 30).isoformat()
+    assert change.payload["location"] == "library"
+    assert fake.writes() == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"date": "2000-01-01"},
+        {"duration": "0"},
+        {"duration": "999999999999999999"},
+        {"date": "2099-13-45"},
+        {"title": " "},
+    ],
+)
+def test_schedule_bad_input_is_400(client, fake, bad):
+    task_id = store.add("study")
+    response = client.post(f"/tasks/{task_id}/schedule", data=slot(location="typed place") | bad)
+    assert response.status_code == 400 and "typed place" in response.text
+    for value in bad.values():
+        assert f'value="{value}"' in response.text
+    assert changes.recent() == [] and fake.writes() == []
+
+
+def test_schedule_without_write_scope_is_503(client, monkeypatch, tmp_path):
+    setup_calendar(monkeypatch, tmp_path, scopes=None)
+    task_id = store.add("study")
+    response = client.post(f"/tasks/{task_id}/schedule", data=slot())
+    assert response.status_code == 503 and "--authorize" in response.text
+    assert changes.recent() == []
+
+
+def test_schedule_when_calendar_is_unreachable_is_502(client, fake):
+    fake.fail["list"] = [500]
+    task_id = store.add("study")
+    response = client.post(f"/tasks/{task_id}/schedule", data=slot())
+    assert response.status_code == 502 and "HttpError" not in response.text
+    assert changes.recent() == []
+
+
+def test_confirm_shows_conflicts_and_applies_once(client, fake):
+    _, location = schedule(client, title=SCRIPT)
+    for path in (location, "/tasks"):
+        page = client.get(path).text
+        assert SCRIPT not in page and "&lt;script&gt;" in page
+    assert f'href="{location}"' in client.get("/tasks").text
+    page = client.get(location).text
+    assert "Conflicts" in page and ">Confirm</button>" in page
+
+    for _ in range(2):
+        response = client.post(f"{location}/confirm")
+        assert response.status_code == 303 and response.headers["location"] == location
+    assert [method for method, _ in fake.writes()] == ["insert"]
+    page = client.get(location).text
+    assert "applied" in page and ">Confirm</button>" not in page
+
+
+def test_expired_proposal_cannot_be_confirmed(client, fake):
+    past = datetime.now(TZ) - timedelta(hours=1)
+    change = changes.propose("create", title="old", start=at(12), end=at(13), now=past)
+    path = f"/calendar-changes/{change.id}"
+    page = client.get(path).text
+    assert "expired" in page and ">Confirm</button>" not in page
+    assert client.post(f"{path}/confirm").status_code == 409
+    assert fake.writes() == []
+
+
+def test_stale_etag_is_409_and_failed(client, fake):
+    change = changes.propose("update", event_id="busy", title="renamed")
+    fake.store["busy"]["etag"] = '"changed"'
+    path = f"/calendar-changes/{change.id}/confirm"
+    assert client.post(path).status_code == 409
+    assert changes.get(change.id).status == "failed" and fake.writes() == []
+    assert client.post(path).status_code == 409  # a failed change stays refused
+
+
+def test_interrupted_update_is_409(client, fake):
+    change = changes.propose("update", event_id="busy", title="renamed")
+    fake.fail["patch"] = ["timeout"] * 3  # execute retries a timeout twice
+    path = f"/calendar-changes/{change.id}/confirm"
+    assert client.post(path).status_code == 502
+    assert changes.get(change.id).status == "applying"
+    assert client.post(path).status_code == 409
+
+
+def test_confirm_failure_hides_google_text(client, fake):
+    _, location = schedule(client)
+    raw = b'{"error": {"message": "raw google text"}}'
+    fake.fail["insert"] = [HttpError(httplib2.Response({"status": 400}), raw)]
+    response = client.post(f"{location}/confirm")
+    assert response.status_code == 502
+    assert "the calendar change failed" in response.text and "raw google" not in response.text
+
+
+def test_confirm_without_write_scope_is_503(client, fake, monkeypatch):
+    _, location = schedule(client)
+    monkeypatch.setattr(calendar, "can_write", lambda: False)
+    response = client.post(f"{location}/confirm")
+    assert response.status_code == 503 and "--authorize" in response.text
+    assert fake.writes() == []
+
+
+def test_cross_site_calendar_posts_are_forbidden(client, fake):
+    task_id, location = schedule(client)
+    evil = {"Origin": "http://evil.example"}
+    response = client.post(f"/tasks/{task_id}/schedule", data=slot(), headers=evil)
+    assert response.status_code == 403
+    assert client.post(f"{location}/confirm", headers=evil).status_code == 403
+    assert [c.status for c in changes.recent()] == ["proposed"] and fake.writes() == []
+
+
+def test_unknown_change_and_closed_task(client):
+    assert "Recent calendar changes" not in client.get("/tasks").text
+    for change_id in (999, 10**30):
+        assert client.get(f"/calendar-changes/{change_id}").status_code == 404
+        assert client.post(f"/calendar-changes/{change_id}/confirm").status_code == 404
+    done, cancelled = store.add("a"), store.add("b")
+    store.complete(done)
+    store.cancel(cancelled)
+    for task_id in (done, cancelled):
+        assert "Schedule time" not in client.get(f"/tasks/{task_id}").text

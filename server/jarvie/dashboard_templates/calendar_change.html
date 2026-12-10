@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{# Event and task text is untrusted: rely on auto-escaping and never mark it safe. #}
+
+{% block body %}
+{% if change %}
+<p><a href="/tasks">← All tasks</a></p>
+<h3>Calendar change <span class="pill">{{ change.status }}</span></h3>
+<div class="card">{{ change.summary }}</div>
+{% if change.conflicts %}
+<h4>Conflicts</h4>
+<ul>
+  {% for c in change.conflicts %}<li>{{ c.title }} <span class="muted">{{ stamp(c.start) }} to {{ stamp(c.end) }}</span></li>{% endfor %}
+</ul>
+{% endif %}
+<p class="muted">Proposal expires {{ stamp(change.expires_at) }}</p>
+{% if change.task_id is not none %}
+<p>Task: <a href="/tasks/{{ change.task_id }}">{{ task.title if task else change.task_id }}</a></p>
+{% endif %}
+{% if change.status == "proposed" %}
+<form method="post" action="/calendar-changes/{{ change.id }}/confirm"><button class="primary">Confirm</button></form>
+{% endif %}
+{% else %}
+<p><a href="/tasks/{{ task.id }}">← Back to task</a></p>
+<h3>Schedule time</h3>
+<form method="post" action="/tasks/{{ task.id }}/schedule">
+  <p>
+    <input name="title" placeholder="title" aria-label="title" value="{{ f.title }}" required>
+    <input name="date" type="{{ input_type(f.date, 'date') }}" aria-label="date" value="{{ f.date }}" required>
+    <input name="start" type="{{ input_type(f.start, 'time') }}" aria-label="start time" value="{{ f.start }}" required>
+    <input name="duration" inputmode="numeric" aria-label="duration in minutes" value="{{ f.duration }}" style="width:6em" required> minutes
+    <input name="location" placeholder="location (optional)" aria-label="location" value="{{ f.location }}">
+  </p>
+  <button class="primary">Review</button>
+</form>
+{% endif %}
+{% endblock %}

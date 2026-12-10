@@ -1,19 +1,24 @@
-"""Dashboard page for tasks: list, add, edit, complete, skip, mute and cancel."""
+"""Dashboard pages for tasks and for confirming calendar changes."""
 
+import logging
 import math
 import sqlite3
 from collections import defaultdict
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from ..calendar import CalendarConflict, CalendarNotAuthorized
 from ..config import TZ
 from ..dashboard import NAV, back, render
-from . import store
+from . import changes, store
 from .recurrence import describe
 from .tools import repeat_rule
+
+log = logging.getLogger(__name__)
 
 STALE = "Conflict: this task changed since you opened it. Nothing was saved."
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -119,6 +124,18 @@ def _is_muted(task: store.Task, now: datetime) -> bool:
     return until.replace(tzinfo=until.tzinfo or TZ) > now  # migrated rows may lack an offset
 
 
+def _stamp(iso: str) -> str:
+    return datetime.fromisoformat(iso).astimezone(TZ).strftime("%a %b %d, %H:%M")
+
+
+def _recent_changes() -> list[changes.Change]:
+    try:
+        return changes.recent(10)
+    except Exception as e:  # the task list must render even if the change log can't be read
+        log.warning("recent calendar changes unavailable: %s", type(e).__name__)
+        return []
+
+
 def _list_page(
     request: Request,
     status: str = "open",
@@ -184,6 +201,8 @@ def _list_page(
         f=f,
         blank=BLANK,
         error=error,
+        recent=_recent_changes(),
+        stamp=_stamp,
     )
     response.status_code = status_code
     return response
@@ -243,6 +262,76 @@ def _next_page(next_task: store.Task | None, task: store.Task, verb: str) -> Red
         return back(_after(task))
     note = f"{verb}. Next due {next_task.due_date or 'with no date'}."
     return RedirectResponse(f"/tasks/{next_task.id}?note={quote(note)}", status_code=303)
+
+
+def _schedule_values(task: store.Task) -> dict:
+    now = datetime.now(TZ)
+    next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    return {
+        "title": task.title,
+        # with no due date, follow next_hour so that a late-night default isn't in the past
+        "date": task.due_date or (now if task.due_time else next_hour).date().isoformat(),
+        "start": task.due_time or next_hour.strftime("%H:%M"),
+        "duration": str(round((task.prep_hours_needed or 1) * 60)),
+        "location": "",
+    }
+
+
+def _schedule_page(
+    request: Request,
+    task: store.Task,
+    f: dict,
+    *,
+    error: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    response = render(
+        request,
+        "calendar_change.html",
+        "/tasks",
+        title="Schedule time",
+        change=None,
+        task=task,
+        f=f,
+        input_type=_input_type,
+        error=error,
+    )
+    response.status_code = status_code
+    return response
+
+
+def _change(change_id: int) -> changes.Change:
+    """The change, with a proposal past its expiry shown as expired; 404 when unknown."""
+    try:
+        change = changes.get(change_id)
+    except (ValueError, OverflowError):  # OverflowError: an id too big for SQLite
+        raise HTTPException(404, "no such calendar change") from None
+    expired = datetime.now(TZ) >= datetime.fromisoformat(change.expires_at)
+    return replace(change, status="expired") if change.status == "proposed" and expired else change
+
+
+def _change_page(
+    request: Request, change_id: int, *, error: str | None = None, status_code: int = 200
+) -> Response:
+    change = _change(change_id)
+    task = None
+    if change.task_id is not None:
+        try:
+            task = store.get(change.task_id)
+        except store.TaskNotFound:
+            pass
+    response = render(
+        request,
+        "calendar_change.html",
+        "/tasks",
+        title="Calendar change",
+        change=change,
+        task=task,
+        stamp=_stamp,
+        error=error,
+    )
+    response.status_code = status_code
+    return response
 
 
 def add_routes(app: FastAPI) -> None:
@@ -368,3 +457,76 @@ def add_routes(app: FastAPI) -> None:
         if not store.mute(task_id, days):
             return back("/tasks", f"task {task_id} not found")
         return back(f"/tasks/{task_id}")
+
+    @app.get("/tasks/{task_id}/schedule", response_class=HTMLResponse)
+    def schedule_form(request: Request, task_id: int):
+        try:
+            task = store.get(task_id)
+        except store.TaskNotFound as e:
+            return back("/tasks", str(e))
+        return _schedule_page(request, task, _schedule_values(task))
+
+    @app.post("/tasks/{task_id}/schedule")
+    def schedule(
+        request: Request,
+        task_id: int,
+        title: str = Form(""),
+        date: str = Form(""),
+        start: str = Form(""),
+        duration: str = Form(""),
+        location: str = Form(""),
+    ):
+        try:
+            task = store.get(task_id)
+        except store.TaskNotFound as e:
+            return back("/tasks", str(e))
+        f = dict(title=title, date=date, start=start, duration=duration, location=location)
+
+        def rejected(error: str, status_code: int) -> Response:
+            return _schedule_page(request, task, f, error=error, status_code=status_code)
+
+        try:
+            begin = datetime.strptime(f"{date} {start}", "%Y-%m-%d %H:%M").replace(tzinfo=TZ)
+            length = timedelta(minutes=int(duration))
+            # added in UTC so that the duration holds across a daylight saving change
+            end = (begin.astimezone(timezone.utc) + length).astimezone(TZ)
+        except (ValueError, OverflowError):
+            return rejected("give a date, a start time and a duration in minutes", 400)
+        try:
+            change = changes.propose(
+                "create",
+                title=title.strip(),
+                start=begin,
+                end=end,
+                location=location.strip() or None,
+                # only the link: task notes never go to Google
+                description=f"Task: http://localhost:7861/tasks/{task_id}",
+                task_id=task_id,
+            )
+        except ValueError as e:
+            return rejected(str(e), 400)
+        except CalendarNotAuthorized as e:
+            return rejected(str(e), 503)
+        except Exception as e:  # reading conflicts can fail in Google, auth or network code
+            log.warning("calendar proposal for task %s failed: %s", task_id, type(e).__name__)
+            return rejected("couldn't reach the calendar; nothing was saved", 502)
+        return back(f"/calendar-changes/{change.id}")
+
+    @app.get("/calendar-changes/{change_id}", response_class=HTMLResponse)
+    def calendar_change(request: Request, change_id: int):
+        return _change_page(request, change_id)
+
+    @app.post("/calendar-changes/{change_id}/confirm")
+    def confirm_change(request: Request, change_id: int):
+        _change(change_id)  # 404 first: apply reports an unknown id as a plain ValueError
+        try:
+            changes.apply(change_id)
+        except (ValueError, CalendarConflict) as e:
+            return _change_page(request, change_id, error=str(e), status_code=409)
+        except CalendarNotAuthorized as e:
+            return _change_page(request, change_id, error=str(e), status_code=503)
+        except Exception as e:  # Google's error text is never shown or logged
+            log.warning("calendar change %s confirm failed: %s", change_id, type(e).__name__)
+            error = "the calendar change failed"
+            return _change_page(request, change_id, error=error, status_code=502)
+        return back(f"/calendar-changes/{change_id}")
