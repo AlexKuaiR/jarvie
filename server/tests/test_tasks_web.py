@@ -397,6 +397,8 @@ def test_schedule_form_is_prefilled(client):
     page = client.get(f"/tasks/{plain}/schedule").text
     assert 'value="60"' in page and re.search(r'aria-label="start time" value="\d\d:00"', page)
     assert f'href="/tasks/{task_id}/schedule"' in client.get(f"/tasks/{task_id}").text
+    zero = store.add("zero", prep_hours_needed=0)
+    assert 'value="0"' in client.get(f"/tasks/{zero}/schedule").text
 
 
 def test_schedule_proposes_without_writing(client, fake):
@@ -418,6 +420,7 @@ def test_schedule_proposes_without_writing(client, fake):
         {"duration": "999999999999999999"},
         {"date": "2099-13-45"},
         {"title": " "},
+        {"date": "2099-03-08", "start": "02:30"},  # skipped by spring forward
     ],
 )
 def test_schedule_bad_input_is_400(client, fake, bad):
@@ -453,6 +456,8 @@ def test_confirm_shows_conflicts_and_applies_once(client, fake):
     assert f'href="{location}"' in client.get("/tasks").text
     page = client.get(location).text
     assert "Conflicts" in page and ">Confirm</button>" in page
+    expires = datetime.fromisoformat(changes.recent()[0].expires_at)
+    assert f"Proposal expires {expires:%a %b %d, %H:%M}" in page
 
     for _ in range(2):
         response = client.post(f"{location}/confirm")
@@ -490,6 +495,41 @@ def test_interrupted_update_is_409(client, fake):
     assert client.post(path).status_code == 409
 
 
+def test_interrupted_create_is_409_without_another_insert(client, fake):
+    _, location = schedule(client)
+    fake.fail["insert"] = ["timeout"] * 3
+    assert client.post(f"{location}/confirm").status_code == 502
+    sent = len(fake.writes())
+    assert client.post(f"{location}/confirm").status_code == 409
+    assert len(fake.writes()) == sent
+
+
+def test_calendar_value_error_on_confirm_is_502(client, fake):
+    fake.store["one"] = timed("one", at(14), at(15), recurringEventId="series", etag='"a"')
+    fake.store["series"] = timed("series", at(14), at(15), etag='"b"')
+    change = changes.propose("delete", event_id="one", scope="series")
+    del fake.store["one"]
+    path = f"/calendar-changes/{change.id}/confirm"
+    response = client.post(path)
+    assert response.status_code == 502 and "the calendar change failed" in response.text
+    assert client.post(path).status_code == 409 and fake.writes() == []
+
+
+def test_web_failures_never_log_event_text(client, fake, caplog):
+    caplog.set_level("DEBUG")
+    text = {"title": "secret-title", "location": "secret-place"}
+    fake.fail["list"] = [500]
+    task_id = store.add("study")
+    assert client.post(f"/tasks/{task_id}/schedule", data=slot(**text)).status_code == 502
+    _, location = schedule(client, **text)
+    fake.fail["insert"] = [400]
+    assert client.post(f"{location}/confirm").status_code == 502
+    # both route handlers logged, so the absence checks below mean something
+    assert "calendar proposal for task" in caplog.text and "confirm failed" in caplog.text
+    for private in ("secret-title", "secret-place", "Task: http"):
+        assert private not in caplog.text
+
+
 def test_confirm_failure_hides_google_text(client, fake):
     _, location = schedule(client)
     raw = b'{"error": {"message": "raw google text"}}'
@@ -514,6 +554,12 @@ def test_cross_site_calendar_posts_are_forbidden(client, fake):
     assert response.status_code == 403
     assert client.post(f"{location}/confirm", headers=evil).status_code == 403
     assert [c.status for c in changes.recent()] == ["proposed"] and fake.writes() == []
+
+
+def test_no_route_under_tasks_changes(client):
+    paths = [getattr(route, "path", "") for route in client.app.routes]
+    assert "/calendar-changes/{change_id}" in paths
+    assert not [p for p in paths if p.startswith("/tasks/changes")]
 
 
 def test_unknown_change_and_closed_task(client):

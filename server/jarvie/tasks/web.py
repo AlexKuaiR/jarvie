@@ -267,12 +267,15 @@ def _next_page(next_task: store.Task | None, task: store.Task, verb: str) -> Red
 def _schedule_values(task: store.Task) -> dict:
     now = datetime.now(TZ)
     next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    next_hour = next_hour.astimezone(timezone.utc).astimezone(TZ)  # skips a spring-forward gap
     return {
         "title": task.title,
         # with no due date, follow next_hour so that a late-night default isn't in the past
         "date": task.due_date or (now if task.due_time else next_hour).date().isoformat(),
         "start": task.due_time or next_hour.strftime("%H:%M"),
-        "duration": str(round((task.prep_hours_needed or 1) * 60)),
+        "duration": str(
+            60 if task.prep_hours_needed is None else round(task.prep_hours_needed * 60)
+        ),
         "location": "",
     }
 
@@ -492,6 +495,9 @@ def add_routes(app: FastAPI) -> None:
             end = (begin.astimezone(timezone.utc) + length).astimezone(TZ)
         except (ValueError, OverflowError):
             return rejected("give a date, a start time and a duration in minutes", 400)
+        # a time the clocks skip over doesn't survive the round trip through UTC
+        if begin.astimezone(timezone.utc).astimezone(TZ).time() != begin.time():
+            return rejected("that start time is skipped by the daylight saving change", 400)
         try:
             change = changes.propose(
                 "create",
@@ -518,15 +524,29 @@ def add_routes(app: FastAPI) -> None:
 
     @app.post("/calendar-changes/{change_id}/confirm")
     def confirm_change(request: Request, change_id: int):
-        _change(change_id)  # 404 first: apply reports an unknown id as a plain ValueError
+        before = _change(change_id).status  # 404 first: apply raises ValueError for an unknown id
+
+        def rejected(error: str, status_code: int) -> Response:
+            return _change_page(request, change_id, error=error, status_code=status_code)
+
+        # apply would retry an interrupted create; the page refuses every in-progress change.
+        # shortcut: two simultaneous confirms can both pass this check, and the client event id
+        # still prevents a second event; close it if apply ever refuses in-progress creates
+        if before == "applying":
+            return rejected(changes.IN_PROGRESS, 409)
         try:
             changes.apply(change_id)
-        except (ValueError, CalendarConflict) as e:
-            return _change_page(request, change_id, error=str(e), status_code=409)
+        except CalendarConflict as e:
+            return rejected(str(e), 409)
         except CalendarNotAuthorized as e:
-            return _change_page(request, change_id, error=str(e), status_code=503)
+            return rejected(str(e), 503)
         except Exception as e:  # Google's error text is never shown or logged
+            # apply raises ValueError to refuse a change, and calendar calls raise it too;
+            # only a failed call turns a proposed change into a failed one
+            if isinstance(e, ValueError) and not (
+                before == "proposed" and changes.get(change_id).status == "failed"
+            ):
+                return rejected(str(e), 409)
             log.warning("calendar change %s confirm failed: %s", change_id, type(e).__name__)
-            error = "the calendar change failed"
-            return _change_page(request, change_id, error=error, status_code=502)
+            return rejected("the calendar change failed", 502)
         return back(f"/calendar-changes/{change_id}")
