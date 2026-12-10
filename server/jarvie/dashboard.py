@@ -208,6 +208,7 @@ def create_app(allowed_hosts: tuple[str, ...] = DEFAULT_ALLOWED_HOSTS) -> FastAP
     from .career import web as career_web
     from .memory import web as memory_web
     from .outreach import web as outreach_web
+    from .tasks import web as tasks_web
 
     NAV.clear()
     app = FastAPI(title="Jarvie dashboard", docs_url=None, redoc_url=None)
@@ -219,6 +220,7 @@ def create_app(allowed_hosts: tuple[str, ...] = DEFAULT_ALLOWED_HOSTS) -> FastAP
     def agenda_page(request: Request, days: int = Query(1, ge=1, le=7)):
         return render(request, "agenda.html", "/agenda", day=agenda.daily_briefing(days))
 
+    tasks_web.add_routes(app)
     add_brief_and_job_routes(app)
     outreach_web.add_routes(app)
     memory_web.add_routes(app)

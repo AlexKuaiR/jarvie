@@ -43,7 +43,7 @@ def undated_tasks(limit: int) -> list[Task]:
     return [t for t in found if t.parent_id is None][:limit]
 
 
-def _rule(
+def repeat_rule(
     repeat: str | None, every: int | None, weekdays: list[str] | None, day_of_month: int | None
 ) -> dict | None:
     """Flat voice parameters to a rule dict; raises ValueError on bad input."""
@@ -173,7 +173,7 @@ async def add_task(
             weight=weight,
             prep_hours_needed=prep_hours_needed,
             parent_id=parent_id,
-            repeat=_rule(repeat, every, weekdays, day_of_month),
+            repeat=repeat_rule(repeat, every, weekdays, day_of_month),
         )
         added = item_dict(store.get(task_id))
     except (ValueError, TaskError) as exc:
@@ -245,7 +245,7 @@ async def update_task(
         if v is not None
     }
     try:
-        rule = _rule(repeat, every, weekdays, day_of_month)
+        rule = repeat_rule(repeat, every, weekdays, day_of_month)
         task = store.get(item_id)
         if rule is not None and (task.series_id is None or task.status != "open"):
             raise ValueError("only an open recurring task can change its schedule")

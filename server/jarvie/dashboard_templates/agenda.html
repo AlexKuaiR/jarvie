@@ -10,7 +10,7 @@
 <h2>Overdue tasks</h2>
 <ul>
   {% for item in day.overdue %}
-  <li>{{ item.title }}{% if item.course %} · {{ item.course }}{% endif %} · <time datetime="{{ item.due_date }}">{{ item.due_date }}</time></li>
+  <li><a href="/tasks/{{ item.id }}">{{ item.title }}</a>{% if item.priority == 1 %} <span class="pill bad">P1</span>{% endif %}{% if item.course %} · {{ item.course }}{% endif %} · <time datetime="{{ item.due_date }}">{{ item.due_date }}</time></li>
   {% endfor %}
 </ul>
 {% endif %}
@@ -28,7 +28,8 @@
       {% elif not item.all_day %}<time datetime="{{ item.start }}">{{ item.start[11:16] }}</time> ·{% endif %}
       {{ sources[item.source] }}
     </span>
-    {% if item.href %}<a href="{{ item.href }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}
+    {% if item.href %}<a href="{{ item.href }}">{{ item.title }}</a>{% elif item.source == "task" %}<a href="/tasks/{{ item.id }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}
+    {% if item.source == "task" and item.priority == 1 %}<span class="pill bad">P1</span>{% endif %}
     {% if item.location %}<span class="muted"> · {{ item.location }}</span>{% endif %}
   </li>
   {% endfor %}
@@ -39,7 +40,7 @@
 
 <h2>Undated tasks</h2>
 <ul>
-  {% for task in day.undated %}<li>{{ task.title }}</li>
+  {% for task in day.undated %}<li><a href="/tasks/{{ task.id }}">{{ task.title }}</a>{% if task.priority == 1 %} <span class="pill bad">P1</span>{% endif %}</li>
   {% else %}<li class="muted">No undated tasks.</li>{% endfor %}
 </ul>
 
