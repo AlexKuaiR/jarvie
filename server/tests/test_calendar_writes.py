@@ -608,3 +608,12 @@ def test_make_event_id_uses_base32hex():
         assert re.fullmatch(r"[0-9a-v]{5,1024}", calendar.make_event_id(change_id, salt))
     with pytest.raises(ValueError):
         calendar.make_event_id(1, "xyz")
+
+
+def test_check_times_orders_the_repeated_fall_back_hour_by_instant():
+    first = datetime(2027, 11, 7, 1, 30, tzinfo=TZ)  # PDT
+    second = first.replace(fold=1)  # PST, one hour later
+    calendar.check_times(first, second)
+    for start, end in ((first, first), (second, second), (second, first)):
+        with pytest.raises(ValueError):
+            calendar.check_times(start, end)

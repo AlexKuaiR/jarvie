@@ -572,3 +572,35 @@ def test_unknown_change_and_closed_task(client):
     store.cancel(cancelled)
     for task_id in (done, cancelled):
         assert "Schedule time" not in client.get(f"/tasks/{task_id}").text
+
+
+def test_in_progress_refusal_from_apply_is_409(client, fake, monkeypatch):
+    _, location = schedule(client)
+
+    def refuse(change_id):
+        raise ValueError(changes.IN_PROGRESS)
+
+    monkeypatch.setattr(changes, "apply", refuse)
+    response = client.post(f"{location}/confirm")
+    assert response.status_code == 409
+    assert "this change is already being applied; refresh in a moment" in response.text
+
+
+def test_schedule_across_fall_back_keeps_the_elapsed_duration(client, fake):
+    schedule(client, date="2027-11-07", start="01:30")
+    [change] = changes.recent()
+    assert change.payload["start"] == "2027-11-07T01:30:00-07:00"
+    assert change.payload["end"] == "2027-11-07T01:30:00-08:00"
+
+
+def test_task_title_is_escaped_on_calendar_pages(client, fake):
+    title = "<script>task()</script>"  # differs from the conflicting event's title
+    escaped = "&lt;script&gt;task()"
+    task_id = store.add(title)
+    form_path = f"/tasks/{task_id}/schedule"
+    location = client.post(form_path, data=slot(title=title)).headers["location"]
+    for path in (form_path, location, "/tasks"):
+        page = client.get(path).text
+        assert title not in page and escaped in page
+    assert f'<a href="/tasks/{task_id}">{escaped}' in client.get(location).text
+    assert f'<a href="{location}">Create ' in client.get("/tasks").text  # in the recent list

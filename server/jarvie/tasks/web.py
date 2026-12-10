@@ -21,6 +21,7 @@ from .tools import repeat_rule
 log = logging.getLogger(__name__)
 
 STALE = "Conflict: this task changed since you opened it. Nothing was saved."
+BUSY = "this change is already being applied; refresh in a moment"
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 GROUPS = ("Overdue", "Today", "This week", "Later", "Undated")
 FILTERS = ("open", "done", "all")
@@ -533,7 +534,7 @@ def add_routes(app: FastAPI) -> None:
         # shortcut: two simultaneous confirms can both pass this check, and the client event id
         # still prevents a second event; close it if apply ever refuses in-progress creates
         if before == "applying":
-            return rejected(changes.IN_PROGRESS, 409)
+            return rejected(BUSY, 409)
         try:
             changes.apply(change_id)
         except CalendarConflict as e:
@@ -546,7 +547,7 @@ def add_routes(app: FastAPI) -> None:
             if isinstance(e, ValueError) and not (
                 before == "proposed" and changes.get(change_id).status == "failed"
             ):
-                return rejected(str(e), 409)
+                return rejected(BUSY if str(e) == changes.IN_PROGRESS else str(e), 409)
             log.warning("calendar change %s confirm failed: %s", change_id, type(e).__name__)
             return rejected("the calendar change failed", 502)
         return back(f"/calendar-changes/{change_id}")
