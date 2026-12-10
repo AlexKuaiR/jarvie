@@ -123,7 +123,8 @@ async def get_events(params: FunctionCallParams, day_offset: int = 0):
     try:
         found = await asyncio.to_thread(calendar.agenda_events, start, start + timedelta(days=1))
     except Exception as e:
-        logger.error("calendar failed: {}", e)
+        # Only the type: an API error can quote event text.
+        logger.error("calendar failed: {}", type(e).__name__)
         await params.result_callback({"found": False, "error": "Calendar unavailable."})
         return
     keys = ("id", "title", "start", "end", "location", "all_day")

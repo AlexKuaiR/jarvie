@@ -17,6 +17,23 @@ from .store import OpenSubtasks, Task, TaskError, TaskNotFound
 UNDATED_LIMIT = 5
 _WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
+# These Pipecat modules log tool arguments, the whole context, and spoken text, any of which
+# can quote an event title or description.
+_QUOTING_LOGGERS = {
+    "pipecat.services.llm_service",
+    "pipecat.services.openai.base_llm",
+    "pipecat.services.tts_service",
+}
+
+
+def _redact(record) -> None:
+    if record["name"] in _QUOTING_LOGGERS:
+        record["message"] = "(redacted: may quote calendar text)"
+
+
+# A patcher, not a sink filter: it survives the runner's logger.remove() and add().
+logger.configure(patcher=_redact)
+
 
 def item_dict(task: Task, today: date | None = None) -> dict:
     """The one shape every task takes when handed to the model."""

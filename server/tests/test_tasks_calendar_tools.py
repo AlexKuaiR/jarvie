@@ -1,11 +1,18 @@
 """Calendar voice tools: two-step changes gated on a real user turn. No Google calls."""
 
+import ast
 import asyncio
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger
+from openai.types.chat import ChatCompletionChunk
+from pipecat.frames.frames import LLMContextFrame
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.services.openai.llm import OpenAILLMService
+from pipecat.tests.utils import SleepFrame, run_test
 
 from jarvie import calendar, tools
 from jarvie.config import TZ
@@ -60,6 +67,69 @@ def test_tool_schemas_required_fields():
         "confirm_event_change": ["change_id"],
         "check_availability": [],
     }
+
+
+def test_bot_registers_the_calendar_tools():
+    # Parsed, not imported: the context is built inside run_bot().
+    source = (Path(__file__).resolve().parent.parent / "bot.py").read_text()
+    (context,) = [
+        n
+        for n in ast.walk(ast.parse(source))
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "LLMContext"
+    ]
+    (listed,) = [k.value for k in context.keywords if k.arg == "tools"]
+    assert isinstance(listed, ast.List)
+    assert "*CALENDAR_TOOLS" in [ast.unparse(item) for item in listed.elts]
+
+
+@pytest.fixture
+def logged():
+    lines: list[str] = []
+    sink = logger.add(lines.append, level="TRACE")
+    yield lines
+    logger.remove(sink)
+
+
+def test_pipecat_logs_never_quote_a_tool_call(logged):
+    """A real Pipecat LLM service logs the context and the arguments of the call it runs."""
+    ran: list[str] = []
+
+    async def note_title(params, title: str):
+        """Record a title.
+
+        Args:
+            title: The title.
+        """
+        ran.append(title)
+        await params.result_callback({})
+
+    call = {"name": "note_title", "arguments": '{"title": "Secret biopsy"}'}
+    delta = {"tool_calls": [{"index": 0, "id": "t", "function": call}]}
+    chunk = ChatCompletionChunk.model_validate(
+        {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [{"index": 0, "delta": delta}],
+        }
+    )
+
+    async def stream():
+        yield chunk
+
+    async def create(**kwargs):
+        return stream()
+
+    llm = OpenAILLMService(api_key="test")
+    llm._client.chat.completions.create = create
+    context = LLMContext(
+        messages=[{"role": "user", "content": "add Secret biopsy"}], tools=[note_title]
+    )
+    asyncio.run(run_test(llm, frames_to_send=[LLMContextFrame(context), SleepFrame(0.2)]))
+    assert ran == ["Secret biopsy"]
+    assert any("redacted" in line for line in logged)
+    assert not [line for line in logged if "biopsy" in line]
 
 
 def test_confirm_needs_a_new_user_turn_then_applies(monkeypatch, tmp_path):
@@ -215,6 +285,16 @@ def test_get_events_gives_ids_but_no_etag(monkeypatch, tmp_path):
     (found,) = run(tools.get_events)["events"]
     assert found["id"] == "abc"
     assert set(found) == {"id", "title", "start", "end", "location", "all_day"}
+
+
+def test_get_events_logs_no_event_text(monkeypatch, logged):
+    def broken(start, end):
+        raise RuntimeError("Secret biopsy")
+
+    monkeypatch.setattr(calendar, "agenda_events", broken)
+    assert run(tools.get_events) == {"found": False, "error": "Calendar unavailable."}
+    assert any("RuntimeError" in line for line in logged)
+    assert not [line for line in logged if "biopsy" in line]
 
 
 def test_change_and_save_points_are_independent():
