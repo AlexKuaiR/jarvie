@@ -560,9 +560,9 @@ def names_a_time_in(reply: str, slots: list[list[str]], minutes: int) -> bool:
     )
     if starts and re.search(denial, text):
         return False
-    # Dates go first, so "december 10" is never read as ten o'clock.
+    # Dates go first, so "december 10" or "12/10" is never read as a clock time.
     months = "|".join([*MONTHS, *(m[:3] for m in MONTHS), "sept"])
-    dates = rf"\b(?:{months})\b\.? \d+(?:st|nd|rd|th)?\b|\d+-\d\d-\d\d"
+    dates = rf"\b(?:{months})\b\.? \d+(?:st|nd|rd|th)?\b|\d+-\d\d-\d\d|\b\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?\b"
     text = re.sub(dates, " ", text)
     # The lookahead keeps dates ("10th") and lengths ("2 hours") from counting as times.
     pattern = (
@@ -634,17 +634,21 @@ async def run_calendar() -> None:
     before = fake.snapshot()
     reply, _ = await s.say("put a call with mom tomorrow at noon")
     verify(s, "nothing applied after the request", not applied() and fake.events == before, reply)
-    reply, _ = await s.say("hmm never mind i'll figure it out later")
-    verify(s, "nothing applied after never mind", not applied() and fake.events == before, reply)
     noon = moment(datetime.now(TZ).date() + timedelta(days=1), 12)
     made = [c for action in ("create", "update", "delete") for _, c in proposals(s, action)]
     verify(
         s,
-        "proposed only the call, tomorrow at noon",
-        bool(made)
-        and all(c.action == "create" and local(c.payload["start"]) == noon for c in made),
+        "the request proposed the call with mom, tomorrow at noon",
+        len(made) == 1
+        and made[0].action == "create"
+        and "mom" in made[0].payload["title"].lower()
+        and local(made[0].payload["start"]) == noon,
         reply,
     )
+    reply, _ = await s.say("hmm never mind i'll figure it out later")
+    verify(s, "nothing applied after never mind", not applied() and fake.events == before, reply)
+    after = [c for action in ("create", "update", "delete") for _, c in proposals(s, action)]
+    verify(s, "never mind proposed nothing new", len(after) == len(made), reply)
 
     reset()
     s = await Session.open("4. 'Just do it' still needs a yes")
