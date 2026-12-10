@@ -587,10 +587,13 @@ def test_in_progress_refusal_from_apply_is_409(client, fake, monkeypatch):
 
 
 def test_schedule_across_fall_back_keeps_the_elapsed_duration(client, fake):
-    schedule(client, date="2027-11-07", start="01:30")
+    # Next year's fall-back day (first Sunday of November), so the slot is never in the past.
+    first = datetime(datetime.now().year + 1, 11, 1).date()
+    day = first + timedelta(days=(6 - first.weekday()) % 7)
+    schedule(client, date=day.isoformat(), start="01:30")
     [change] = changes.recent()
-    assert change.payload["start"] == "2027-11-07T01:30:00-07:00"
-    assert change.payload["end"] == "2027-11-07T01:30:00-08:00"
+    assert change.payload["start"] == f"{day}T01:30:00-07:00"
+    assert change.payload["end"] == f"{day}T01:30:00-08:00"
 
 
 def test_task_title_is_escaped_on_calendar_pages(client, fake):
