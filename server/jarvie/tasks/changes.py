@@ -138,8 +138,6 @@ def _when(start: datetime, end: datetime) -> str:
 
 
 def _item_when(item: dict) -> str:
-    if item["all_day"]:
-        return f"{_day(datetime.fromisoformat(item['start']))}, all day"
     return _when(datetime.fromisoformat(item["start"]), datetime.fromisoformat(item["end"]))
 
 
@@ -234,13 +232,21 @@ def propose(
     else:
         assert event_id is not None  # checked by _validate
         event = calendar.get_event(event_id)
-        if scope == "series" and not event["recurring_event_id"]:
-            raise ValueError(f"event {event_id} doesn't repeat")
-        expected_etag = event["etag"]
+        if event["all_day"]:
+            raise ValueError(f"event {event_id} is all-day; all-day writes aren't supported")
+        target = event
+        if scope == "series":
+            if not event["recurring_event_id"]:
+                raise ValueError(f"event {event_id} doesn't repeat")
+            # A series write changes the master, so the master's etag is the one to check.
+            target = calendar.get_event(event["recurring_event_id"])
+        expected_etag = target["etag"]
         old = f"{_quote(event['title'])}, {_item_when(event)}"
         if action == "delete":
             head = f"Delete {old}"
         elif start is not None or end is not None:
+            if scope == "series":
+                calendar.series_times(event, target, start, end)  # raises on a day change
             new_start, new_end = calendar.new_times(event, start, end)
             found = calendar.conflicts(new_start, new_end, exclude_id=event_id)
             head = f"Move {old} to {_when(new_start, new_end)}"
@@ -297,12 +303,15 @@ def _expired(r: Row, now: datetime) -> bool:
     return r["status"] == "proposed" and now >= datetime.fromisoformat(r["expires_at"])
 
 
-def _set(change_id: int, **columns) -> None:
+def _set(change_id: int, when: tuple[str, ...], **columns) -> None:
+    """Update the row only while its status is in `when`, so a racing apply can't undo a result."""
     sets = ", ".join(f"{k} = ?" for k in columns)  # keys come from this module only
+    marks = ", ".join("?" for _ in when)
     with _write() as conn:
         conn.execute(
-            f"UPDATE calendar_changes SET {sets}, updated_at = ? WHERE id = ?",
-            (*columns.values(), datetime.now(TZ).isoformat(), change_id),
+            f"UPDATE calendar_changes SET {sets}, updated_at = ? "
+            f"WHERE id = ? AND status IN ({marks})",
+            (*columns.values(), datetime.now(TZ).isoformat(), change_id, *when),
         )
 
 
@@ -342,18 +351,20 @@ def _run(change: Change) -> str | None:
 
 
 def _error_text(error: Exception) -> str:
-    # HttpError text can echo request details, so only its status is kept. CalendarError
-    # messages are written by calendar.py and carry ids only.
+    # HttpError text can echo request details, so only its status is kept. CalendarError and
+    # ValueError messages come from calendar.py and carry ids only; other text isn't kept.
     if isinstance(error, HttpError):
         return f"HttpError {error.resp.status}"
-    return f"{type(error).__name__}: {error}"[:200]
+    if isinstance(error, (CalendarError, ValueError)):
+        return f"{type(error).__name__}: {error}"[:200]
+    return type(error).__name__
 
 
 def apply(change_id: int, *, now: datetime | None = None) -> Change:
     """Apply a proposed change. Applying an applied change returns it unchanged.
 
-    Raises ValueError for a failed, expired or interrupted change, and re-raises the
-    CalendarError or HttpError of a failed call after recording it.
+    Raises ValueError for a failed, expired or interrupted change. A failed call is recorded
+    and re-raised: as `failed`, or left `applying` when a timeout may have reached Google.
     """
     now = now or datetime.now(TZ)
     with _write() as conn:
@@ -382,11 +393,19 @@ def apply(change_id: int, *, now: datetime | None = None) -> Change:
 
     try:
         etag = _run(change)
-    except (CalendarError, HttpError) as error:
-        _set(change_id, status="failed", error=_error_text(error))
+    except OSError as error:
+        # A timeout or dropped connection may have reached Google, so the row stays applying:
+        # a create retries under its client id, and an edit or delete asks to check the calendar.
+        _set(change_id, ("applying",), error=_error_text(error))
+        log.warning("calendar change %s interrupted: %s", change_id, type(error).__name__)
+        raise
+    except Exception as error:
+        # Any other error (a refused call, a credential refresh failure) changed nothing.
+        _set(change_id, ("applying",), status="failed", error=_error_text(error))
         log.warning("calendar change %s failed: %s", change_id, type(error).__name__)
         raise
-    _set(change_id, status="applied", result_etag=etag)
+    # A racing apply of the same create may have recorded `failed`; the event exists, so say so.
+    _set(change_id, ("applying", "failed"), status="applied", result_etag=etag, error=None)
     log.info("calendar change %s applied (action=%s)", change_id, change.action)
     return get(change_id)
 

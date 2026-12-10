@@ -7,6 +7,7 @@ descriptions are never logged, only ids.
 """
 
 import argparse
+import json
 import logging
 import re
 from datetime import date, datetime, time, timedelta, timezone
@@ -50,6 +51,16 @@ def _load_credentials() -> Credentials:
     return Credentials.from_authorized_user_file(str(GOOGLE_TOKEN))
 
 
+def _save_credentials(creds: Credentials) -> None:
+    # to_json() writes the requested scopes; google-auth keeps the server's grant separately in
+    # granted_scopes, which can be narrower (a user may untick a scope), so save the grant.
+    data = json.loads(creds.to_json())
+    granted = creds.granted_scopes
+    if granted:
+        data["scopes"] = granted.split() if isinstance(granted, str) else list(granted)
+    GOOGLE_TOKEN.write_text(json.dumps(data))
+
+
 def _service():
     global _service_cache
     if _service_cache is not None:
@@ -59,7 +70,7 @@ def _service():
         if not (creds and creds.expired and creds.refresh_token):
             raise RuntimeError(f"Calendar authorization is required; run: {AUTHORIZE_COMMAND}")
         creds.refresh(Request())
-        GOOGLE_TOKEN.write_text(creds.to_json())
+        _save_credentials(creds)
     _service_cache = build("calendar", "v3", credentials=creds, cache_discovery=False)
     return _service_cache
 
@@ -85,7 +96,8 @@ def authorize() -> None:
     global _service_cache
     flow = InstalledAppFlow.from_client_secrets_file(str(GOOGLE_CREDENTIALS), SCOPES)
     creds = flow.run_local_server(port=0)
-    GOOGLE_TOKEN.write_text(creds.to_json())
+    assert isinstance(creds, Credentials)  # installed-app client secrets give user credentials
+    _save_credentials(creds)
     _service_cache = None
 
 
@@ -224,21 +236,43 @@ def create_event(
     return _full_item(e)
 
 
-def _checked(service, event_id: str, expected_etag: str) -> dict:
+def _locate(service, event_id: str, scope: str) -> tuple[dict, dict]:
+    """The selected event and the resource a write changes: the event itself or its series."""
     e = _get(service, event_id)
-    if e.get("etag") != expected_etag:
-        raise CalendarConflict(f"event {event_id} changed since it was read")
-    return e
-
-
-def _target(e: dict, event_id: str, scope: str) -> str:
     if scope == "instance":
-        return event_id
+        return e, e
     if scope != "series":
         raise ValueError("scope must be 'instance' or 'series'")
     if not e.get("recurringEventId"):
         raise ValueError(f"event {event_id} doesn't repeat")
-    return e["recurringEventId"]
+    return e, _get(service, e["recurringEventId"])
+
+
+def _check(target: dict, expected_etag: str) -> None:
+    """The etag belongs to the resource being changed, so a series checks its master's."""
+    if target.get("etag") != expected_etag:
+        raise CalendarConflict(f"event {target.get('id')} changed since it was read")
+    if "dateTime" not in target["start"]:
+        raise ValueError(f"event {target.get('id')} is all-day; all-day writes aren't supported")
+
+
+def series_times(
+    occurrence: dict, master: dict, start: datetime | None, end: datetime | None
+) -> tuple[datetime, datetime]:
+    """The master's new times for a time change made on one occurrence.
+
+    The master keeps its own date, so earlier occurrences stay; only the wall-clock times move.
+    """
+    new_start, new_end = new_times(occurrence, start, end)
+    local_start, local_end = new_start.astimezone(TZ), new_end.astimezone(TZ)
+    if local_start.date() != datetime.fromisoformat(occurrence["start"]).astimezone(TZ).date():
+        raise ValueError("a whole series can't move to another day; change its times only")
+    anchor = datetime.fromisoformat(master["start"]).astimezone(TZ).date()
+    end_day = anchor + (local_end.date() - local_start.date())
+    return (
+        datetime.combine(anchor, local_start.time(), TZ),
+        datetime.combine(end_day, local_end.time(), TZ),
+    )
 
 
 def update_event(
@@ -262,8 +296,8 @@ def update_event(
         service = _service()
         # shortcut: check-then-patch, not If-Match; send the etag as an If-Match header if two
         # writers ever edit the same event concurrently
-        e = _checked(service, event_id, expected_etag)
-        target = _target(e, event_id, scope)
+        e, target = _locate(service, event_id, scope)
+        _check(target, expected_etag)
         body: dict = {}
         if title is not None:
             body["summary"] = title
@@ -272,23 +306,26 @@ def update_event(
         if description is not None:
             body["description"] = description
         if start is not None or end is not None:
-            new_start, new_end = new_times(_item(e), start, end)
+            if scope == "series":
+                new_start, new_end = series_times(_item(e), _item(target), start, end)
+            else:
+                new_start, new_end = new_times(_item(e), start, end)
             body["start"], body["end"] = _timed(new_start), _timed(new_end)
         patched = (
             service.events()
-            .patch(calendarId="primary", eventId=target, body=body, sendUpdates="none")
+            .patch(calendarId="primary", eventId=target["id"], body=body, sendUpdates="none")
             .execute(num_retries=2)
         )
-    log.info("calendar event %s updated (scope=%s)", target, scope)
+    log.info("calendar event %s updated (scope=%s)", target["id"], scope)
     return _full_item(patched)
 
 
 def new_times(
     item: dict, start: datetime | None, end: datetime | None
 ) -> tuple[datetime, datetime]:
-    """The event's times after a move; a missing side keeps the event's current value."""
-    if item["all_day"] and (start is None or end is None):
-        raise ValueError("give both start and end to move an all-day event")
+    """A timed event's times after a move; a missing side keeps the event's current value."""
+    if item["all_day"]:
+        raise ValueError("all-day event writes aren't supported")
     new_start = start or datetime.fromisoformat(item["start"])
     new_end = end or datetime.fromisoformat(item["end"])
     check_times(new_start, new_end)
@@ -301,24 +338,22 @@ def delete_event(event_id: str, *, expected_etag: str, scope: str = "instance") 
     with _request_lock:
         service = _service()
         try:
-            e = _get(service, event_id)
+            _, target = _locate(service, event_id, scope)
         except HttpError as error:
             if _status(error) in _GONE:
                 return
             raise
-        if e.get("status") == "cancelled":
+        if target.get("status") == "cancelled":
             return
-        if e.get("etag") != expected_etag:
-            raise CalendarConflict(f"event {event_id} changed since it was read")
-        target = _target(e, event_id, scope)
+        _check(target, expected_etag)
         try:
             service.events().delete(
-                calendarId="primary", eventId=target, sendUpdates="none"
+                calendarId="primary", eventId=target["id"], sendUpdates="none"
             ).execute(num_retries=2)
         except HttpError as error:
             if _status(error) not in _GONE:
                 raise
-    log.info("calendar event %s deleted (scope=%s)", target, scope)
+    log.info("calendar event %s deleted (scope=%s)", target["id"], scope)
 
 
 def _span(item: dict) -> tuple[datetime, datetime]:

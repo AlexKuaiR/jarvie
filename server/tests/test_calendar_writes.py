@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import httplib2
 import pytest
+from google.oauth2.credentials import Credentials
 from googleapiclient.errors import HttpError
 
 from jarvie import calendar
@@ -213,6 +214,19 @@ def test_refreshing_a_read_only_token_keeps_it_read_only(tmp_path, monkeypatch):
     assert calendar.can_write() is False
 
 
+def test_a_narrower_refresh_grant_is_saved_as_the_token_scopes(tmp_path, monkeypatch):
+    setup_calendar(monkeypatch, tmp_path, None)
+    write_token(tmp_path / "token.json", EVENTS, expiry="2000-01-01T00:00:00Z")
+
+    def refresh_grant(request, token_uri, refresh_token, client_id, client_secret, **kw):
+        return "new", refresh_token, datetime(2999, 1, 1), {"scope": " ".join(READONLY)}, None
+
+    monkeypatch.setattr("google.oauth2.credentials.reauth.refresh_grant", refresh_grant)
+    calendar.agenda_events(*window())
+    assert json.loads((tmp_path / "token.json").read_text())["scopes"] == READONLY
+    assert calendar.can_write() is False
+
+
 # 2. Missing token and authorize()
 
 
@@ -224,11 +238,20 @@ def test_reads_without_a_token_raise_without_a_browser(tmp_path, monkeypatch):
             read(*window())
 
 
-def test_authorize_runs_the_browser_flow_once_and_writes_the_token(tmp_path, monkeypatch):
+@pytest.mark.parametrize("granted, writes", [(EVENTS, True), (READONLY, False)])
+def test_authorize_runs_the_browser_flow_once_and_saves_the_grant(
+    tmp_path, monkeypatch, granted, writes
+):
     setup_calendar(monkeypatch, tmp_path, None)
     flow = Mock()
-    flow.from_client_secrets_file.return_value.run_local_server.return_value.to_json.return_value = json.dumps(
-        {"scopes": EVENTS}
+    # As google_auth_oauthlib builds them: requested scopes, plus what the user granted.
+    flow.from_client_secrets_file.return_value.run_local_server.return_value = Credentials(
+        "access",
+        refresh_token="refresh",
+        client_id="client",
+        client_secret="secret",
+        scopes=EVENTS,
+        granted_scopes=granted,
     )
     monkeypatch.setattr(calendar, "InstalledAppFlow", flow)
     monkeypatch.setattr(calendar, "_service_cache", object())
@@ -239,7 +262,8 @@ def test_authorize_runs_the_browser_flow_once_and_writes_the_token(tmp_path, mon
         str(tmp_path / "credentials.json"), EVENTS
     )
     flow.from_client_secrets_file.return_value.run_local_server.assert_called_once_with(port=0)
-    assert json.loads((tmp_path / "token.json").read_text()) == {"scopes": EVENTS}
+    assert json.loads((tmp_path / "token.json").read_text())["scopes"] == granted
+    assert calendar.can_write() is writes
     assert calendar._service_cache is None
 
 
@@ -332,9 +356,10 @@ def test_update_patches_only_given_fields_and_fills_the_other_time(tmp_path, mon
 
 def test_writes_never_invite_and_ignore_extra_keys(tmp_path, monkeypatch):
     fake = setup_calendar(
-        monkeypatch, tmp_path, events=[timed("lab", at(9), at(10), recurringEventId="labs")]
+        monkeypatch,
+        tmp_path,
+        events=[timed("lab", at(9), at(10), recurringEventId="labs"), timed("labs", at(9), at(10))],
     )
-    fake.store["labs"] = timed("labs", at(9), at(10))
     calendar.create_event(
         event_id="jarvie1abc",
         title="Study",
@@ -359,7 +384,9 @@ def test_writes_never_invite_and_ignore_extra_keys(tmp_path, monkeypatch):
             end=at(17),
             attendees=[{"email": "x@example.com"}],  # pyright: ignore[reportCallIssue]
         )
-    calendar.update_event("lab", expected_etag='"1"', scope="series", title="Labs")
+    calendar.update_event(
+        "lab", expected_etag=fake.store["labs"]["etag"], scope="series", title="L"
+    )
     calendar.delete_event("jarvie1abc", expected_etag=fake.store["jarvie1abc"]["etag"])
 
     writes = fake.writes()
@@ -373,6 +400,68 @@ def test_writes_never_invite_and_ignore_extra_keys(tmp_path, monkeypatch):
     ]
     assert insert_body["end"]["timeZone"] == "America/Los_Angeles"
     assert writes[1][1]["eventId"] == "labs"
+
+
+def weekly_series(monkeypatch, tmp_path):
+    """A weekly 9-10 am series from DAY and its tenth occurrence, ten weeks later."""
+    week10 = DAY + timedelta(weeks=9)
+    return setup_calendar(
+        monkeypatch,
+        tmp_path,
+        events=[
+            timed("labs", at(9), at(10), recurrence=["RRULE:FREQ=WEEKLY"]),
+            timed("labs_w10", at(9, day=week10), at(10, day=week10), recurringEventId="labs"),
+        ],
+    ), week10
+
+
+def test_series_time_change_keeps_the_series_start_date(tmp_path, monkeypatch):
+    fake, week10 = weekly_series(monkeypatch, tmp_path)
+    calendar.update_event(
+        "labs_w10", expected_etag=fake.store["labs"]["etag"], scope="series", end=at(11, day=week10)
+    )
+    (patch,) = fake.calls_to("patch")
+    assert patch["eventId"] == "labs"
+    assert patch["body"]["start"]["dateTime"] == at(9).isoformat()
+    assert patch["body"]["end"]["dateTime"] == at(11).isoformat()
+
+    with pytest.raises(ValueError, match="another day"):
+        calendar.update_event(
+            "labs_w10",
+            expected_etag=fake.store["labs"]["etag"],
+            scope="series",
+            start=at(9, day=week10 + timedelta(days=1)),
+            end=at(10, day=week10 + timedelta(days=1)),
+        )
+    assert len(fake.writes()) == 1
+
+
+def test_series_writes_check_the_master_etag(tmp_path, monkeypatch):
+    fake, week10 = weekly_series(monkeypatch, tmp_path)
+    occurrence_etag = fake.store["labs_w10"]["etag"]
+    fake.store["labs"]["etag"] = '"master edited elsewhere"'
+    before = copy.deepcopy(fake.store)
+    with pytest.raises(CalendarConflict):
+        calendar.update_event("labs_w10", expected_etag=occurrence_etag, scope="series", title="x")
+    with pytest.raises(CalendarConflict):
+        calendar.delete_event("labs_w10", expected_etag=occurrence_etag, scope="series")
+    assert fake.store == before and fake.writes() == []
+
+    calendar.delete_event("labs_w10", expected_etag='"master edited elsewhere"', scope="series")
+    assert [kw["eventId"] for _, kw in fake.writes()] == ["labs"]
+
+
+def test_existing_all_day_events_are_not_written(tmp_path, monkeypatch):
+    allday = {"id": "trip", "start": {"date": "2099-01-15"}, "end": {"date": "2099-01-16"}}
+    fake = setup_calendar(monkeypatch, tmp_path, events=[allday])
+    etag = fake.store["trip"]["etag"]
+    with pytest.raises(ValueError, match="all-day"):
+        calendar.update_event("trip", expected_etag=etag, title="x")
+    with pytest.raises(ValueError, match="all-day"):
+        calendar.update_event("trip", expected_etag=etag, start=at(9), end=at(10))
+    with pytest.raises(ValueError, match="all-day"):
+        calendar.delete_event("trip", expected_etag=etag)
+    assert fake.writes() == [] and "trip" in fake.store
 
 
 def test_series_update_of_a_single_event_raises(tmp_path, monkeypatch):
