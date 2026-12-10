@@ -7,7 +7,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from jarvie import calendar, jobs, note, tasks, tools
 from jarvie.config import TZ
-from jarvie.tasks.tools import TASK_TOOLS
+from jarvie.tasks.tools import CALENDAR_TOOLS, TASK_TOOLS
 
 pytestmark = pytest.mark.usefixtures("temp_db")
 
@@ -98,8 +98,10 @@ def test_briefing_asks_to_mention_upcoming_alongside_overdue():
 def test_briefing_names_only_registered_tools():
     tasks.add("Chem homework", due_date=in_days(-3))
     tasks.add("Data 88 project", due_date=in_days(5))
-    registered = {f.__name__ for f in tools.ALL_TOOLS + TASK_TOOLS}
-    named = set(re.findall(r"\b[a-z_]+_task\b", tools.briefing()))
+    registered = {f.__name__ for f in tools.ALL_TOOLS + TASK_TOOLS + CALENDAR_TOOLS}
+    text = tools.briefing() + tools.get_daily_briefing.__doc__
+    verbs = "get|add|update|complete|mute|cancel|find|search|recall|propose|confirm|check"
+    named = set(re.findall(rf"\b(?:(?:{verbs})_[a-z_]+|[a-z_]+_task)\b", text))
     assert {"complete_task", "mute_task"} <= named <= registered
 
 
@@ -155,11 +157,20 @@ def test_daily_briefing_tool_returns_local_items_and_reports_calendar_failure(mo
 def test_get_events_asks_for_the_right_day(monkeypatch):
     seen = {}
 
-    def fake_between(start, end):
-        seen["start"], seen["end"] = start, end
-        return [{"title": "Chem lecture"}]
+    event = {
+        "id": "abc",
+        "title": "Chem lecture",
+        "start": "s",
+        "end": "e",
+        "location": None,
+        "all_day": False,
+    }
 
-    monkeypatch.setattr(calendar, "between", fake_between)
+    def fake_agenda_events(start, end):
+        seen["start"], seen["end"] = start, end
+        return [{**event, "etag": '"1"', "href": "https://calendar.google.com/x"}]
+
+    monkeypatch.setattr(calendar, "agenda_events", fake_agenda_events)
 
     result = call(tools.get_events, day_offset=1)
 
@@ -167,7 +178,7 @@ def test_get_events_asks_for_the_right_day(monkeypatch):
     assert result == {
         "date": tomorrow.isoformat(),
         "found": True,
-        "events": [{"title": "Chem lecture"}],
+        "events": [event],
     }
     assert seen["start"].date() == tomorrow
     assert seen["start"].hour == 0
@@ -178,7 +189,7 @@ def test_get_events_reports_calendar_failure(monkeypatch):
     def broken(start, end):
         raise RuntimeError("token expired")
 
-    monkeypatch.setattr(calendar, "between", broken)
+    monkeypatch.setattr(calendar, "agenda_events", broken)
 
     assert call(tools.get_events) == {"found": False, "error": "Calendar unavailable."}
 

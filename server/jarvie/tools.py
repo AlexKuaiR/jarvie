@@ -121,11 +121,13 @@ async def get_events(params: FunctionCallParams, day_offset: int = 0):
     target = datetime.now(TZ).date() + timedelta(days=day_offset)
     start = datetime.combine(target, time.min, tzinfo=TZ)
     try:
-        events = await asyncio.to_thread(calendar.between, start, start + timedelta(days=1))
+        found = await asyncio.to_thread(calendar.agenda_events, start, start + timedelta(days=1))
     except Exception as e:
         logger.error("calendar failed: {}", e)
         await params.result_callback({"found": False, "error": "Calendar unavailable."})
         return
+    keys = ("id", "title", "start", "end", "location", "all_day")
+    events = [{k: e[k] for k in keys} for e in found]
     await params.result_callback(
         {
             "date": target.isoformat(),
