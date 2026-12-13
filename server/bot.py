@@ -47,13 +47,11 @@ from pipecat.transports.daily.transport import DailyParams, DailyTransport
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
-from pipecat.turns.user_turn_strategies import (
-    UserTurnStrategies,
-    default_user_turn_start_strategies,
-)
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
 from jarvie.career.tools import CAREER_TOOLS
 from jarvie.config import TZ
+from jarvie.interruptions import BackchannelAwareStart
 from jarvie.job_notices import JobWatcher, watch_jobs
 from jarvie.job_tools import JOB_TOOLS
 from jarvie.memory.intent import mark_injected
@@ -71,13 +69,28 @@ from jarvie.wake_phrases import DEEPGRAM_KEYTERMS, STAGE2_PHRASES
 
 load_dotenv(override=True)
 
+# The first turn, injected when a client connects; jarvie/*/live_eval.py reuse it.
+GREETING = "Greet the user in one or two short sentences."
+
 
 def system_instruction(today: str) -> str:
     """The LLM system prompt; also used by jarvie.memory.live_eval."""
     return (
-        f"You are a helpful voice assistant. Today is {today}. "
+        f"You are Jarvie, a voice assistant in a spoken conversation. Today is {today}. "
+        # Conversation style first; field testing found replies far too long for speech.
+        "Talk the way people talk to each other, not the way a document reads. "
+        "Answer in one or two short sentences: lead with the answer, then stop. "
+        "If there is more worth saying, offer it in a few words and let the user ask. "
+        "Ask at most one question at a time. Never list more than three things aloud; "
+        "name the most important ones and offer the rest. "
+        "If the user only acknowledges you ('okay', 'got it'), reply in a few words or "
+        "carry on; don't apologize or start over. If you were cut off, don't repeat what "
+        "you already said; respond to what the user just said. "
+        "For example, asked 'how far away is the moon', say 'About 384,000 kilometers, "
+        "roughly a quarter million miles. Want to know how long it takes to get there?' "
+        "These limits don't apply to reading back a calendar proposal and its conflicts. "
         "Your responses are spoken aloud, so avoid emojis, bullet points, and "
-        "other formatting that can't be spoken. Be brief. "
+        "other formatting that can't be spoken. "
         "Tool results include ids; use them in later calls but never say them "
         "out loud. After saving or changing something, confirm in a few words "
         "instead of reading it back. Calendar changes are the exception: read the "
@@ -181,7 +194,9 @@ async def run_bot(transport: BaseTransport):
         user_params=LLMUserAggregatorParams(
             vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=1.0)),
             user_turn_strategies=UserTurnStrategies(
-                start=[wake, *default_user_turn_start_strategies()],
+                # While the bot talks, acknowledgments and noise don't cut it off; see
+                # jarvie/interruptions.py. Replaces Pipecat's VAD and transcription starts.
+                start=[wake, BackchannelAwareStart(min_words=3, names=STAGE2_PHRASES)],
                 stop=[TurnAnalyzerUserTurnStopStrategy(turn_analyzer=LocalSmartTurnAnalyzerV3())],
             ),
         ),
@@ -241,7 +256,7 @@ async def run_bot(transport: BaseTransport):
             )
         # Kick off the conversation
         brief = await asyncio.to_thread(briefing)
-        greeting = "Please introduce yourself."
+        greeting = GREETING
         if brief:
             greeting = f"{greeting}\n{brief}"
         greeting_message = {"role": "user", "content": greeting}

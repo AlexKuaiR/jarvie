@@ -75,7 +75,7 @@ class Session:
         self = cls()
         self.context = LLMContext(messages=[])
         brief = briefing()
-        greeting = {"role": "user", "content": f"Please introduce yourself.\n{brief}".strip()}
+        greeting = {"role": "user", "content": f"{bot.GREETING}\n{brief}".strip()}
         self.context.add_message(greeting)
         mark_injected(self.context, greeting)
         self.greeting, _ = await self._run()
