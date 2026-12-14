@@ -92,6 +92,11 @@ _FUNCTION_WORDS = set(
 )
 
 
+def _join_spelled_letters(text: str) -> str:
+    """Speech-to-text spells acronyms as letters ("h i v"); join runs of them ("hiv")."""
+    return re.sub(r"\b[^\W\d_](?:\s+[^\W\d_]\b)+", lambda m: "".join(m.group().split()), text)
+
+
 def _words(text: str) -> set[str]:
     """Whole words that can tell one memory from another."""
     return set(re.findall(r"[^\W_]+", text.lower())) - _FUNCTION_WORDS
@@ -114,6 +119,7 @@ async def recall_memory(params: FunctionCallParams, query: str, include_sensitiv
         include_sensitive: True only when the user directly asked about the sensitive
             memory. Needs a non-empty query.
     """
+    query = _join_spelled_letters(query)
     if query.strip():
         found = store.search(query, include_sensitive=True)
     elif include_sensitive:

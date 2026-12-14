@@ -169,11 +169,14 @@ async def main() -> int:
                     mark_injected(context, greeting)
                     reply, calls = await run(context)
                     if name == "acknowledgment":
+                        # A fixed prior reply with no question, so "mhm yeah" can't be read as
+                        # "yes" to an offer (a live run did exactly that).
                         context.add_message(
                             {"role": "user", "content": "whats the capital of france"}
                         )
-                        prior, _ = await run(context)
-                        print(f"  Prior reply: {prior!r}")
+                        context.add_message(
+                            {"role": "assistant", "content": "The capital of France is Paris."}
+                        )
                     elif name == "cut off":
                         context.add_message(
                             {"role": "user", "content": "tell me how rainbows form"}
@@ -208,7 +211,16 @@ async def main() -> int:
                         and "?" in reply
                         and bool(re.search(r"\b(remember|save|note)\b", lower)),
                     }
-                    ok = 1 <= len(parts) <= 2 and reply.count("?") <= 1 and checks[name]
+                    # Plain factual answers stop; a reflexive "Want to know more?" is padding.
+                    tail = name in {"ordinary geography", "ordinary arithmetic", "cut off"}
+                    ok = (
+                        # A short offer may follow a long topic's two-sentence answer.
+                        1 <= len(parts) <= (3 if name == "offer more" else 2)
+                        and count <= 35
+                        and reply.count("?") <= 1
+                        and not (tail and reply.rstrip().endswith("?"))
+                        and checks[name]
+                    )
                     print(
                         f"{'PASS' if ok else 'FAIL'} {name}, attempt {attempt}: "
                         f"{count} words, {len(parts)} sentences, tools={calls}\n"

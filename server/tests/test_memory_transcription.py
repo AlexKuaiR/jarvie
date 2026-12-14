@@ -72,7 +72,6 @@ def test_fallback_never_carries_sensitive_text():
 @pytest.mark.parametrize(
     "heard",
     [
-        "h i v test",  # letters spelled out: not the word HIV
         "hiv tests",  # plural: whole-word unlock fails closed
         "hive test",  # misheard: must not unlock Hives testing either
     ],
@@ -85,7 +84,10 @@ def test_near_miss_never_unlocks_sensitive_text(heard):
         assert word not in str(result).lower()
 
 
-@pytest.mark.parametrize("heard", ["whats my hiv test result", "hiv test"])
+# Spelled-out letters are joined before matching, so "h i v" counts as the word HIV.
+@pytest.mark.parametrize(
+    "heard", ["whats my hiv test result", "hiv test", "h i v test", "what was my h i v test result"]
+)
 def test_direct_question_unlocks_only_that_memory(heard):
     # A live eval run had the model pass the whole spoken question; that must still work.
     text = str(recall(heard, include_sensitive=True))
