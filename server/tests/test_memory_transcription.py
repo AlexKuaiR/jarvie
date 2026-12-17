@@ -13,8 +13,8 @@ from jarvie.memory import store
 from jarvie.memory.tools import recall_memory
 
 TEA = "Favorite drink at Taiwanese Professional Tea is the rose petal milk tea"
-HIV = "HIV test was negative"
-HIVES = "Hives testing confirmed a shellfish allergy"
+PIN = "PIN code is 4821"
+PINBALL = "Pinball codes unlock a bonus round"
 
 
 def recall(query: str, include_sensitive: bool = False) -> dict:
@@ -37,8 +37,8 @@ def memories(temp_db):  # depends on temp_db so it never writes to the real data
     voice = store.Source("voice", "synthetic")
     store.save("fact", TEA, sources=[voice])
     store.save("preference", "Likes oat milk in coffee", sources=[voice])
-    store.save("fact", HIV, sources=[voice], sensitive=True)
-    store.save("fact", HIVES, sources=[voice], sensitive=True)
+    store.save("fact", PIN, sources=[voice], sensitive=True)
+    store.save("fact", PINBALL, sources=[voice], sensitive=True)
 
 
 @pytest.mark.parametrize(
@@ -65,38 +65,38 @@ def test_fully_misheard_query_falls_back_to_recent_memories():
 def test_fallback_never_carries_sensitive_text():
     result = recall("thai juan easy tee", include_sensitive=True)
     assert result["no_direct_match"] is True
-    for text in (HIV, HIVES):
+    for text in (PIN, PINBALL):
         assert text not in str(result)
 
 
 @pytest.mark.parametrize(
     "heard",
     [
-        "hiv tests",  # plural: whole-word unlock fails closed
-        "hive test",  # misheard: must not unlock Hives testing either
+        "pin codes",  # plural: whole-word unlock fails closed
+        "pins code",  # misheard: must not unlock Pinball codes either
     ],
 )
 def test_near_miss_never_unlocks_sensitive_text(heard):
     result = recall(heard, include_sensitive=True)
-    for text in (HIV, HIVES):
+    for text in (PIN, PINBALL):
         assert text not in str(result)
-    for word in ("negative", "shellfish"):
+    for word in ("4821", "bonus"):
         assert word not in str(result).lower()
 
 
-# Spelled-out letters are joined before matching, so "h i v" counts as the word HIV.
+# Spelled-out letters are joined before matching, so "p i n" counts as the word PIN.
 @pytest.mark.parametrize(
-    "heard", ["whats my hiv test result", "hiv test", "h i v test", "what was my h i v test result"]
+    "heard", ["whats my pin code", "pin code", "p i n code", "what was my p i n code"]
 )
 def test_direct_question_unlocks_only_that_memory(heard):
     # A live eval run had the model pass the whole spoken question; that must still work.
     text = str(recall(heard, include_sensitive=True))
-    assert HIV in text
-    assert "shellfish" not in text.lower()
+    assert PIN in text
+    assert "bonus" not in text.lower()
 
 
 def test_sensitive_text_stays_locked_without_the_flag():
-    assert "negative" not in str(recall("hiv test")).lower()
+    assert "4821" not in str(recall("pin code")).lower()
 
 
 # The remember docstring asks the model for the bare answer ("Summer 2027"); these are the

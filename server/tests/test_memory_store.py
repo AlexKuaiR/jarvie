@@ -187,9 +187,9 @@ def test_search_matches_any_word_and_prefixes():
 
 def test_search_matches_prefixes_across_similar_words():
     # recall_memory relies on this being loose and does its own whole-word check.
-    hiv = store.save("fact", "HIV test was negative", sources=[VOICE])
-    hives = store.save("fact", "Hives testing confirmed a shellfish allergy", sources=[VOICE])
-    assert {m.id for m in store.search("hiv test")} == {hiv, hives}
+    pin = store.save("fact", "PIN code is 4821", sources=[VOICE])
+    pinball = store.save("fact", "Pinball codes unlock a bonus round", sources=[VOICE])
+    assert {m.id for m in store.search("pin code")} == {pin, pinball}
 
 
 def test_one_active_memory_per_key():

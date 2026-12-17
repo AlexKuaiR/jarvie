@@ -157,14 +157,14 @@ def test_tied_sensitive_matches_stay_withheld():
 
 def test_sensitive_text_is_never_unlocked_by_prefix():
     context = greeted()
-    hiv = save(context, "HIV test was negative", sensitive=True)["id"]
-    hives = save(context, "Hives testing confirmed a shellfish allergy", sensitive=True)["id"]
+    pin = save(context, "PIN code is 4821", sensitive=True)["id"]
+    pinball = save(context, "Pinball codes unlock a bonus round", sensitive=True)["id"]
 
-    result = call(recall_memory, context, query="HIV test", include_sensitive=True)
+    result = call(recall_memory, context, query="PIN code", include_sensitive=True)
     memories = {m["id"]: m for m in result["memories"]}
-    assert memories[hiv]["summary"] == "HIV test was negative"
-    assert memories[hives] == {"id": hives, "revision": 1, "sensitive": True}
-    for word in ("hives", "testing", "confirmed", "shellfish", "allergy"):
+    assert memories[pin]["summary"] == "PIN code is 4821"
+    assert memories[pinball] == {"id": pinball, "revision": 1, "sensitive": True}
+    for word in ("pinball", "codes", "unlock", "bonus", "round"):
         assert word not in str(result).lower()
 
 

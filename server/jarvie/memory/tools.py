@@ -93,7 +93,7 @@ _FUNCTION_WORDS = set(
 
 
 def _join_spelled_letters(text: str) -> str:
-    """Speech-to-text spells acronyms as letters ("h i v"); join runs of them ("hiv")."""
+    """Speech-to-text spells acronyms as letters ("p i n"); join runs of them ("pin")."""
     return re.sub(r"\b[^\W\d_](?:\s+[^\W\d_]\b)+", lambda m: "".join(m.group().split()), text)
 
 
@@ -143,8 +143,8 @@ async def recall_memory(params: FunctionCallParams, query: str, include_sensitiv
         return
     # Unlock only the one sensitive memory sharing the most whole words with the query, and
     # at least two of them (or the query's only word): "insulin dose" picks the insulin dose
-    # over another dose, prefixes never count ("hiv" is not "Hives"), one generic word
-    # ("hive test") is not enough, and a tie unlocks nothing. Extra words like "result" don't
+    # over another dose, prefixes never count ("pin" is not "Pinball"), one generic word
+    # ("pins code") is not enough, and a tie unlocks nothing. Extra words like "result" don't
     # block.
     unlocked: set[int] = set()
     strong = False  # some sensitive memory clears the bar, so a miss means a tie

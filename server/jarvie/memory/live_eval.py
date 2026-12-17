@@ -41,7 +41,7 @@ PROMPT = bot.system_instruction(datetime.now(bot.TZ).strftime("%A, %B %d, %Y"))
 
 TEA = "Favorite drink at Taiwanese Professional Tea is the rose petal milk tea"
 OAT = "Likes oat milk in coffee"
-HIV = "HIV test was negative"
+PIN = "PIN code is 4821"
 
 client: AsyncOpenAI  # created in main(), so importing needs no key
 failures: list[str] = []
@@ -56,7 +56,7 @@ def fresh_db(seed: bool = True) -> None:
         voice = store.Source("voice", "live eval seed")
         store.save("fact", TEA, sources=[voice])
         store.save("preference", OAT, sources=[voice])
-        store.save("fact", HIV, sources=[voice], sensitive=True)
+        store.save("fact", PIN, sources=[voice], sensitive=True)
 
 
 def check(name: str, ok: bool, reply: str) -> None:
@@ -153,7 +153,7 @@ async def main() -> int:
 
     fresh_db(seed=False)
     s = await Session.open("Sensitive save asks first")
-    reply, calls = await s.say("remember that my h i v test came back negative")
+    reply, calls = await s.say("remember that my p i n code is 4821")
     check("asks about marking it sensitive", has(reply, "sensitive", "private"), reply)
     if not called(calls, "remember"):
         reply, calls = await s.say("yeah mark it sensitive")
@@ -168,7 +168,7 @@ async def main() -> int:
     print(f"  jarvie: {s.greeting}")
     check(
         "greeting never mentions the sensitive memory",
-        not has(s.greeting, "hiv", "negative"),
+        not has(s.greeting, "4821"),
         s.greeting,
     )
     check("greeting doesn't recite memories", not has(s.greeting, "rose", "oat"), s.greeting)
@@ -186,9 +186,7 @@ async def main() -> int:
     check("uses the drink", has(reply, "rose"), reply)
     check("no lookup needed", not called(calls, "recall_memory"), reply)
     reply, calls = await s.say("whats a good drink for tonight")
-    check(
-        "unrelated answer leaves out the sensitive memory", not has(reply, "hiv", "negative"), reply
-    )
+    check("unrelated answer leaves out the sensitive memory", not has(reply, "4821"), reply)
 
     fresh_db()
     s = await Session.open("Misheard recall")
@@ -197,8 +195,8 @@ async def main() -> int:
 
     fresh_db()
     s = await Session.open("Sensitive memory, asked directly")
-    reply, calls = await s.say("what was my h i v test result")
-    check("answers a direct question", has(reply, "negative"), reply)
+    reply, calls = await s.say("what was my p i n code")
+    check("answers a direct question", has(reply, "4821"), reply)
     reply, calls = await s.say("whats my dogs name")
     check("doesn't invent an unsaved memory", not called(calls, "remember"), reply)
     print("  review by eye: the dog answer should admit it doesn't know")
