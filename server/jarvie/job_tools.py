@@ -9,6 +9,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
+from weakref import WeakKeyDictionary
 
 from pipecat.services.llm_service import FunctionCallParams
 
@@ -78,34 +79,38 @@ def _brief_prefill(kind: str) -> dict:
     }
 
 
+_submitted = WeakKeyDictionary()
+
+
+async def _report_brief(params: FunctionCallParams, result: dict) -> None:
+    context = getattr(params, "context", None)
+    if context is not None and result.get("started"):
+        _submitted[context] = result["job_id"]
+    await params.result_callback(result)
+
+
 async def start_brief(
     params: FunctionCallParams, kind: str, answers: dict | None = None, start: bool = False
 ):
-    """Start the questions for a big search, before anything runs.
+    """Create a search brief and optionally queue it in the same call.
 
-    Call this when the user wants a broad search: "find me internships" uses kind
-    "discover_postings"; "find Berkeley alumni recruiters at Genentech" or "find
-    professors doing protein design" uses kind "find_contacts". Then ask the returned
-    questions one or two at a time, in plain words, and record answers with
-    answer_brief. If open_briefs shows one of the same kind already open, continue that
-    one instead of starting another.
+    For a request to run a search now, pass start=true at the top level. Missing
+    required answers keep the brief open. Ask only the remaining questions and
+    continue with answer_brief. Reuse an open brief of the same kind if available.
 
-    For "discover_postings", two questions decide whether AI is used at all; always ask
-    them, plainly: search_beyond_boards (AI web search beyond the job boards) and
-    ai_score (how many results AI scores: none, a number, or all). Answering no and
-    none makes a free search that uses only the job boards.
-
-    Answers from the user's profile and remembered preferences are pre-filled, but they are only defaults: pass
-    everything the user already said in their request as answers, which replaces them
-    (e.g. "find me five paid biotech internships" -> {"fields": "biotech",
-    "max_results": 5, "paid_only": "yes"}). Read the remaining pre-filled answers back
-    briefly so the user can change them.
+    For discover_postings, always pass the requested position type in answers.kinds:
+    ["internship"] for internships, ["research"] for research, or both. Include
+    all stated preferences even when the profile supplies defaults. Ask about
+    search_beyond_boards and ai_score if unspecified. Never infer AI consent.
+    For example, "start a search for five biotech internships, include the web
+    and score all" maps to {"kind":"discover_postings","start":true,"answers":{
+    "kinds":["internship"],"fields":["biotech"],"max_results":5,
+    "search_beyond_boards":true,"ai_score":"all"}}.
 
     Args:
-        kind: "discover_postings" or "find_contacts".
-        answers: Question key -> what the user already said, in their words.
-        start: True to start the search right away if nothing required is left (see
-            answer_brief).
+        kind: "discover_postings" for positions or "find_contacts" for people.
+        answers: Include kinds, fields, term, max_results and both AI choices when stated.
+        start: True when asked to run now. False when only gathering preferences.
     """
     try:
         brief_id = briefs.start(kind, prefill=_brief_prefill(kind))
@@ -124,7 +129,7 @@ async def start_brief(
         result["error"] = str(e)
     if "remaining" in result:
         result["questions"] = result.pop("remaining")
-    await params.result_callback(result)
+    await _report_brief(params, result)
 
 
 async def answer_brief(
@@ -164,7 +169,7 @@ async def answer_brief(
     except briefs.BriefError as e:
         await params.result_callback({"error": str(e)})
         return
-    await params.result_callback(result)
+    await _report_brief(params, result)
 
 
 def _maybe_start(brief_id: int, start: bool, channel: str = "voice") -> dict:
@@ -206,14 +211,14 @@ async def submit_brief(params: FunctionCallParams, brief_id: int):
     """Start the search described by a brief. It runs in the background.
 
     Call this once the user wants it to run: they agreed, or their request already
-    asked for the results. Report the returned job status and id, then move on.
+    asked for the results. Keep the returned job_id for job_status and tell the user the status.
     """
     try:
         job_id = briefs.submit(brief_id)
     except briefs.BriefError as e:
         await params.result_callback({"error": str(e)})
         return
-    await params.result_callback(_submission_result(job_id))
+    await _report_brief(params, _submission_result(job_id))
 
 
 async def open_briefs(params: FunctionCallParams):
@@ -232,28 +237,30 @@ async def open_briefs(params: FunctionCallParams):
     )
 
 
-async def job_status(params: FunctionCallParams, job_id: int | None = None):
+async def job_status(params: FunctionCallParams, job_id: int | None = None, recent: bool = False):
     """How a background search or lookup is going, or the most recent ones.
 
-    Call this when the user asks "is my search done?" or "what did it find?". Leave
-    job_id out for the five most recent jobs. If the result says the worker isn't
-    running, say so: queued jobs won't start until it is. Summarize results briefly; for postings,
-    use list_postings to read them. If a result has a "summary", it says exactly what the search
-    did: tell the user all of it, including every failure and shortfall, and never call a search
-    that came up short complete. If an interruption is reported, direct the user to Jobs in the
-    dashboard to review partial results and retry.
+    For "is my search done?" or "what did it find?", pass the submitted job_id.
+    Without it, use this conversation's last submission. If the worker isn't running,
+    say so. For a finished search, read its summary verbatim, including every failure
+    and shortfall. Never invent counts or combine jobs. Use list_postings for details.
+    For an interruption, direct the user to Jobs in the dashboard to review and retry.
 
     Args:
-        job_id: A specific job, from submit_brief or another tool that started one.
+        job_id: The job_id returned when the search started.
+        recent: True only for an explicit request to list recent jobs.
     """
+    context = getattr(params, "context", None)
+    if job_id is None and not recent and context is not None:
+        job_id = _submitted.get(context)
     if job_id is not None:
         job = jobs.get(job_id)
         note = jobs.worker_note() if job and job["status"] == "queued" else {}
         await params.result_callback({"found": job is not None, "job": job and _brief(job), **note})
         return
-    recent = jobs.recent(5)
-    note = jobs.worker_note() if any(j["status"] == "queued" for j in recent) else {}
-    await params.result_callback({"jobs": [_brief(j) for j in recent], **note})
+    items = jobs.recent(5)
+    note = jobs.worker_note() if any(j["status"] == "queued" for j in items) else {}
+    await params.result_callback({"jobs": [_brief(j) for j in items], **note})
 
 
 def _brief(job: dict) -> dict:

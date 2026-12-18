@@ -92,6 +92,7 @@ class SaveLog:
     saved: list[int] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     new: list[int] = field(default_factory=list)  # only tracked when there's a limit
+    newly_scored: set[int] = field(default_factory=set)
     already_known: list[int] = field(default_factory=list)
 
 
@@ -101,6 +102,8 @@ def make_save_posting(
     source: str,
     resume_names: tuple[str, ...] = (),
     limit: int | None = None,
+    requested_term: str = "",
+    board_ids: list[int] | None = None,
 ):
     """Build the save_posting tool the agent calls; it writes through postings.save().
 
@@ -136,6 +139,7 @@ def make_save_posting(
         fit_reasons: str | None = None,
         ats: str | None = None,
         resume: str | None = None,
+        term: str | None = None,
     ) -> str:
         """Save or update one posting with your scores. Call once per posting.
 
@@ -162,6 +166,7 @@ def make_save_posting(
             fit_score: 0 to 1.
             fit_reasons: Two or three sentences on fit, naming any dealbreaker.
             ats: How you apply: greenhouse, lever, ashby, workday, handshake, email, other.
+            term: Recruiting term explicitly stated by the source, e.g. Summer 2027. Otherwise omit.
             resume: Name of the student's resume you judged fit against (if they have several).
         """
         values = {
@@ -193,13 +198,27 @@ def make_save_posting(
             return reject("fit_score must be between 0 and 1")
         if resume is not None and resume not in resume_names:
             return reject(f"resume must be one of {', '.join(resume_names) or 'none'}")
-        if limit is not None and posting_id is None and url:
-            same = postings.find_same_role(company, title, location, url)
-            if same:  # found again under another link: update it, don't save it twice
+        known = False
+        if limit is not None:
+            if term is not None and not isinstance(term, str):
+                return reject("recruiting term must be text")
+            terms = [term.strip()] if term and term.strip() else postings.title_terms(title)
+            if requested_term and not postings.compatible(terms, [requested_term]):
+                return reject("different recruiting term")
+            if terms:
+                values["terms"] = terms
+            same = (
+                postings.get(posting_id)
+                if posting_id is not None
+                else postings.find_same_role(company, title, location, url, terms)
+            )
+            if same:
+                if posting_id is not None and not postings.compatible(same["terms"], terms):
+                    return reject("different recruiting term")
                 posting_id = same["id"]
-        known = limit is not None and (
-            posting_id is not None or bool(url and postings.scored_urls([url], except_job=job_id))
-        )
+                known = same["found_by_job"] != job_id or posting_id in (board_ids or [])
+                if same["terms"]:
+                    values.pop("terms", None)
         if limit is not None and not known and len(set(log.new)) >= limit:
             return f"not saved: already have the {limit} new postings asked for"
         try:
@@ -218,6 +237,8 @@ def make_save_posting(
         log.saved.append(pid)
         if limit is not None:
             (log.already_known if known else log.new).append(pid)
+            if fit_score is not None and (not same or same["fit_score"] is None):
+                log.newly_scored.add(pid)
         return f"saved posting {pid}"
 
     return save_posting
@@ -443,17 +464,29 @@ def _search_summary(
     web_unscored: int,
     web_error: str | None,
     budget_stopped: bool,
+    board_known: int,
+    web_known: int,
+    web_enriched: int,
+    duplicates: int,
+    save_errors: int,
 ) -> str:
     """Exactly what a search did, from its counts: the chatbot and dashboard show this."""
     parts = [
         f"You asked for {requested}." if number_given else f"No number given, so up to {requested}."
     ]
+    parts.append(f"New listings from job boards: {board_saved - board_known}.")
+    if board_known:
+        parts.append(f"Previously saved listings included for review: {board_known}.")
     if target:
-        parts.append(f"Job boards: saved {board_saved}, scored {board_scored} of {target}.")
-    else:
-        parts.append(f"Job boards: saved {board_saved}, without AI scoring.")
+        parts.append(f"AI scored {board_scored} of {target} targeted board listings.")
+    elif board_saved:
+        parts.append("No AI scoring requested for board listings.")
+    if duplicates:
+        parts.append(f"Removed {duplicates} duplicate board listings.")
     if skipped:
         parts.append(f"Skipped {skipped} already scored in earlier searches.")
+    if outcome.failed:
+        parts.append(f"Board scoring failures: {len(outcome.failed)}.")
     for f in outcome.failed:
         parts.append(f"{f['title']} at {f['company']} couldn't be scored ({f['reason']}).")
     if outcome.replacements:
@@ -481,8 +514,15 @@ def _search_summary(
             parts.append("Web search didn't run because the job budget ran out.")
         else:
             parts.append(f"Web search saved {from_web} of up to {web_cap}.")
-        if web_unscored:
-            parts.append(f"{web_unscored} of those have no score.")
+        if from_web:
+            parts.append(f"AI scores on new web listings: {from_web - web_unscored} of {from_web}.")
+        if web_known:
+            parts.append(
+                f"Existing listings revisited on the web: {web_known}. "
+                f"{web_enriched} received their first AI score."
+            )
+    if save_errors:
+        parts.append(f"{save_errors} save attempts failed.")
     if board_errors:
         parts.append(f"{len(board_errors)} job board(s) couldn't be read.")
     return " ".join(parts)
@@ -519,6 +559,7 @@ def discover_postings(
 
     log = SaveLog()
     board_ids = list(found["posting_ids"])
+    board_known = set(found["known"])
     dropped = dict(found["dropped"])
     reserve = list(found["reserve"])
 
@@ -527,7 +568,7 @@ def discover_postings(
         taken = []
         while reserve and len(taken) < count:
             p, verdict = reserve.pop(0)
-            pid = save_candidate(p, verdict, job["id"])
+            pid = save_candidate(p, verdict, job["id"], board_known)
             board_ids.append(pid)
             dropped["over max_results"] -= 1
             if not dropped["over max_results"]:
@@ -584,9 +625,17 @@ def discover_postings(
                 )
                 + f"Notes from the user: {params.get('notes') or 'none'}. Prefer official "
                 "pages. Save each real, currently open opportunity with save_posting (with its "
-                "url). Skip anything you can't verify is open."
+                "url). Include the recruiting term only when stated by the source. Skip anything you can't verify is open."
             )
-            tool = make_save_posting(log, job["id"], "web", tuple(profile.resumes), limit=web_cap)
+            tool = make_save_posting(
+                log,
+                job["id"],
+                "web",
+                tuple(profile.resumes),
+                limit=web_cap,
+                requested_term=criteria.term,
+                board_ids=board_ids,
+            )
             # One follow-up if it comes back short; not a loop, since each run is a full
             # web search and it may simply be all there is.
             for attempt in range(2):
@@ -616,10 +665,14 @@ def discover_postings(
                 spend.add(result.usage)
 
     from_web = list(dict.fromkeys(log.new))
-    if web_error and not (outcome.scored or already_done or from_web):
+    web_known = set(log.already_known) - set(from_web)
+    web_enriched = web_known & log.newly_scored
+    if web_error and not (outcome.scored or already_done or from_web or web_enriched):
         raise LLMError(web_error)  # nothing worked: fail the job and say why
     web_unscored = sum(not _has_score(i) for i in from_web)
-    scored = sorted({i for i in [*already_done, *outcome.scored, *from_web] if _has_score(i)})
+    scored = sorted(
+        {i for i in [*already_done, *outcome.scored, *from_web, *web_enriched] if _has_score(i)}
+    )
     board_scored = len(already_done) + len(outcome.scored)
     unscored = sum(not _has_score(i) for i in board_ids)
     skipped = dropped.get("already scored", 0)
@@ -654,11 +707,23 @@ def discover_postings(
             web_unscored,
             web_error,
             stopped_early,
+            len(board_known),
+            len(web_known),
+            len(web_enriched),
+            dropped.get("duplicate listing", 0),
+            len(log.errors),
         ),
         "requested": max_results,
         "from_job_boards": len(board_ids),
         "from_web": len(from_web),
-        "web_already_known": len(set(log.already_known) - set(from_web)),
+        "web_already_known": len(web_known),
+        "web_existing_newly_scored": len(web_enriched),
+        "new_postings": len(set(board_ids) - board_known) + len(from_web),
+        "existing_postings": len(
+            board_known | (web_known - set(board_ids)) | set(found["skipped_ids"])
+        ),
+        "newly_scored": len(set(outcome.scored) | log.newly_scored),
+        "scoring_failures": len(outcome.failed),
         "skipped_already_scored": skipped,
         "scored": scored,
         "unscored": unscored,

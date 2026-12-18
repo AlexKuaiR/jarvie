@@ -144,3 +144,28 @@ def test_short_abbreviations_match_whole_words():
     mle = add_posting(company="Acme", title="Machine Learning Engineer Intern", url="https://a/2")
     add_posting(company="Acme", title="HTML Email Developer Intern", url="https://a/3")
     assert [p["id"] for p in postings.search(query="acme ML")] == [mle]
+
+
+def test_old_schema_preserves_application_and_allows_reused_url(temp_db):
+    import sqlite3
+
+    from jarvie.career.schema import CAREER_SCHEMA
+
+    with sqlite3.connect(temp_db) as conn:
+        conn.executescript(CAREER_SCHEMA.replace("url TEXT,\n    terms TEXT,", "url TEXT UNIQUE,"))
+        conn.execute("""INSERT INTO postings (company,title,source,url,found_at)
+                        VALUES ('Acme','Summer 2026 Intern','web','https://example.org','2026-01-01')""")
+        conn.execute("""INSERT INTO applications (posting_id,status,has_coffee_chat,created_at,updated_at)
+                        VALUES (1,'applied',0,'2026-01-02','2026-01-02')""")
+    assert postings.get(1)["terms"] == ["Summer 2026"]
+    assert (
+        postings.save("Acme", "Intern", "web", url="https://example.org", terms=["Summer 2026"])
+        == 1
+    )
+    new = postings.save("Acme", "Intern", "web", url="https://example.org", terms=["Summer 2027"])
+    assert new != 1 and postings.get(new)["status"] is None
+    assert postings.get(1)["status"] == "applied"
+    assert (
+        postings.save("Acme", "Intern", "web", url="https://example.org", terms=["summer 2027"])
+        == new
+    )

@@ -823,3 +823,82 @@ def test_web_search_uses_the_number_you_say(prof):
     r = jobs.get(job_id)["result"]
     assert "at most 12" in agent.calls[0]["prompt"] and r["from_web"] == 12
     assert r["summary"].startswith("You asked for 12.")
+
+
+def test_repeated_web_hits_count_first_scores_once(prof):
+    for i in range(4):
+        postings.save(
+            f"Lab {i}", "Intern", "web", url=f"https://lab{i}.example", terms=["Summer 2027"]
+        )
+
+    def script(prompt, tools):
+        for i in range(4):
+            tools["save_posting"](
+                company=f"Lab {i}",
+                title="Intern",
+                url=f"https://lab{i}.example",
+                term="Summer 2027",
+                fit_score=0.8,
+            )
+
+    result = run_search(
+        prof,
+        FakeAgent(script),
+        kinds=["research"],
+        fields=["quant"],
+        max_results=4,
+        term="Summer 2027",
+        ai_score=4,
+        search_beyond_boards=True,
+    )["result"]
+    assert result["from_web"] == result["new_postings"] == 0
+    assert result["existing_postings"] == result["web_existing_newly_scored"] == 4
+    assert len(result["scored"]) == result["newly_scored"] == 4
+    assert "4 received their first AI score" in result["summary"]
+
+
+def test_web_discovery_distinguishes_recruiting_cycles(prof):
+    old = postings.save(
+        "Lab", "Intern", "web", url="https://lab.example", terms=["Summer 2026"], fit_score=0.3
+    )
+
+    def script(prompt, tools):
+        save = tools["save_posting"]
+        assert "error" in save(
+            company="Lab", title="Intern", url="https://lab.example", term="Summer 2026"
+        )
+        save(
+            company="Lab",
+            title="Intern",
+            url="https://lab.example",
+            term="Summer 2027",
+            fit_score=0.8,
+        )
+
+    result = run_search(
+        prof,
+        FakeAgent(script),
+        max_results=1,
+        term="Summer 2027",
+        ai_score=0,
+        search_beyond_boards=True,
+    )["result"]
+    assert result["from_web"] == 1 and postings.get(old)["fit_score"] == 0.3
+    assert postings.get(result["scored"][0])["terms"] == ["Summer 2027"]
+
+
+@pytest.mark.parametrize("url", ["https://delta.wd1.myworkdayjobs.com/x", "https://old.example"])
+def test_previous_board_cycle_does_not_hide_current_internship(prof, url):
+    old = postings.save(
+        "Delta Therapeutics",
+        "Computational Biology Intern",
+        "simplify",
+        url=url,
+        terms=["Summer 2026"],
+        fit_score=0.6,
+    )
+    result = board_search(prof, board_client(), term="Summer 2027")["result"]
+    rows = postings.search(query="Delta Therapeutics")
+    assert result["skipped_already_scored"] == 0
+    assert len(rows) == 2 and postings.get(old)["terms"] == ["Summer 2026"]
+    assert next(row for row in rows if row["id"] != old)["terms"] == ["Summer 2027"]

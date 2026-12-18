@@ -9,6 +9,7 @@ from collections import Counter
 import httpx
 from loguru import logger
 
+from ..storage import loads
 from . import postings
 from .filters import Criteria, find_deadline, judge, relevance
 from .profile import CareerProfile, load
@@ -31,12 +32,16 @@ def criteria_from(profile: CareerProfile, brief: dict | None = None) -> Criteria
     )
 
 
-def save_candidate(p, verdict, job_id: int | None = None) -> int:
+def save_candidate(p, verdict, job_id: int | None = None, known: set[int] | None = None) -> int:
     """Save one job-board posting that passed the filters. If the job is already saved from
     another board, reuse that row, filling in the description if it had none."""
-    same = postings.find_same_role(p.company, p.title, p.location or None, p.url)
-    if same:
-        fill = {"raw_text": p.text[:20000]} if p.text and not same["raw_text"] else {}
+    same = postings.find_same_role(p.company, p.title, p.location or None, p.url, p.terms)
+    if same and known is not None and (job_id is None or same["found_by_job"] != job_id):
+        known.add(same["id"])
+    if same and same["url"] != p.url:
+        fill = {"raw_text": p.text[:20000]} if p.text and not same["has_text"] else {}
+        if p.terms and not loads(same["terms"], []):
+            fill["terms"] = p.terms
         postings.update(same["id"], **fill, **({"found_by_job": job_id} if job_id else {}))
         return same["id"]
     # Only pass a deadline when the text states one, so a re-fetch never erases one.
@@ -46,6 +51,7 @@ def save_candidate(p, verdict, job_id: int | None = None) -> int:
         title=p.title,
         source=p.source,
         url=p.url,
+        **({"terms": p.terms} if p.terms else {}),
         ats=p.ats,
         kind=verdict.kind,
         location=p.location or None,
@@ -65,8 +71,10 @@ def _one_per_job(kept: list) -> tuple[list, int]:
     for p, verdict in kept:
         key = postings.role_key(p.company, p.title)
         for i, (other, _) in enumerate(unique):
-            if postings.role_key(other.company, other.title) == key and postings.same_place(
-                other.location, p.location
+            if (
+                postings.role_key(other.company, other.title) == key
+                and postings.same_place(other.location, p.location)
+                and postings.compatible(other.terms, p.terms)
             ):
                 dropped += 1
                 if other.source == "simplify" and p.source != "simplify":
@@ -94,6 +102,8 @@ async def ingest(
     dropped: Counter[str] = Counter()
     kept = []
     for p in raw:
+        if not p.terms:
+            p.terms = postings.title_terms(p.title)
         verdict = judge(p, criteria)
         if verdict.keep:
             kept.append((p, verdict))
@@ -104,13 +114,28 @@ async def ingest(
     kept, duplicates = _one_per_job(kept)
     if duplicates:
         dropped["duplicate listing"] += duplicates
+    skipped_ids = set()
     if skip_scored:
-        urls = postings.scored_urls([p.url for p, _ in kept], except_job=job_id)
-        roles = postings.scored_roles(except_job=job_id)
+        urls = {}
+        roles = {}
+        for row in postings.scored_listings(job_id):
+            terms = loads(row["terms"], [])
+            if row["url"]:
+                urls.setdefault(row["url"], []).append((row["id"], terms))
+            key = postings.role_key(row["company"], row["title"])
+            roles.setdefault(key, []).append((row["id"], row["location"], terms))
 
         def already_scored(p) -> bool:
             places = roles.get(postings.role_key(p.company, p.title), [])
-            return p.url in urls or any(postings.same_place(p.location, l) for l in places)
+            for pid, terms in urls.get(p.url, []):
+                if postings.compatible(p.terms, terms):
+                    skipped_ids.add(pid)
+                    return True
+            for pid, place, terms in places:
+                if postings.same_place(p.location, place) and postings.compatible(p.terms, terms):
+                    skipped_ids.add(pid)
+                    return True
+            return False
 
         fresh = [(p, v) for p, v in kept if not already_scored(p)]
         if len(fresh) < len(kept):
@@ -121,7 +146,8 @@ async def ingest(
         dropped["over max_results"] += len(kept) - max_results
         reserve = kept[max_results:]
         kept = kept[:max_results]
-    saved = [save_candidate(p, verdict, job_id) for p, verdict in kept]
+    known = set()
+    saved = [save_candidate(p, verdict, job_id, known) for p, verdict in kept]
     postings.fill_deadlines()  # also catches older postings saved before this existed
     summary = {
         "fetched": len(raw),
@@ -131,7 +157,7 @@ async def ingest(
         "errors": errors,
     }
     logger.info("career ingest: {}", {k: v for k, v in summary.items() if k != "posting_ids"})
-    return {**summary, "reserve": reserve}
+    return {**summary, "reserve": reserve, "known": list(known), "skipped_ids": list(skipped_ids)}
 
 
 def main() -> None:

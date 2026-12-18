@@ -4,7 +4,7 @@ from sqlite3 import Connection
 
 from ..config import TZ
 from ..storage import dumps, loads
-from .schema import connect
+from .schema import connect, title_terms
 
 KINDS = ("internship", "research")
 STATUSES = (
@@ -21,6 +21,7 @@ STATUSES = (
 # Columns a source or the research agent may set. JSON_FIELDS hold lists.
 POSTING_FIELDS = {
     "url",
+    "terms",
     "source",
     "ats",
     "company",
@@ -46,7 +47,7 @@ POSTING_FIELDS = {
     "resume",
     "found_by_job",
 }
-JSON_FIELDS = {"fields", "skills", "process"}
+JSON_FIELDS = {"terms", "fields", "skills", "process"}
 SCORE_FIELDS = ("prestige", "competitiveness", "ownership")
 
 
@@ -78,21 +79,19 @@ def _decode(r) -> dict:
 
 
 def save(company: str, title: str, source: str, **fields) -> int:
-    """Insert a posting, or update the one with the same URL, and return its id.
+    """Insert a posting, or update the one with the same URL and compatible term, and return its id.
 
     Updating only overwrites the fields passed in, so re-scoring a posting
     doesn't erase what a source filled in earlier.
     """
     if not company or not title:
         raise ValueError("a posting needs a company and a title")
+    if "terms" not in fields and (terms := title_terms(title)):
+        fields["terms"] = terms
     values = _encode({"company": company, "title": title, "source": source, **fields})
     with connect() as conn:
         url = values.get("url")
-        existing = (
-            conn.execute("SELECT id FROM postings WHERE url = ?", (url,)).fetchone()
-            if url
-            else None
-        )
+        existing = _by_url(conn, url, fields.get("terms", []))
         if existing:
             sets = ", ".join(f"{k} = ?" for k in values)
             conn.execute(
@@ -126,58 +125,54 @@ def same_place(a: str | None, b: str | None) -> bool:
     return not a or not b or a in b or b in a
 
 
-def find_same_role(company: str, title: str, location: str | None, url: str | None) -> dict | None:
-    """A saved posting for this job under a different URL, or None. None too if this URL is
-    already saved, since save() then updates that row."""
+def compatible(a: list[str], b: list[str]) -> bool:
+    """Unknown terms keep legacy matching. Explicit cycles must overlap."""
+    return not a or not b or not set(map(str.casefold, a)).isdisjoint(map(str.casefold, b))
+
+
+def _by_url(conn: Connection, url: str | None, terms: list[str]):
+    if url:
+        for row in conn.execute(
+            """SELECT id, url, terms, found_by_job, fit_score, raw_text IS NOT NULL AS has_text
+               FROM postings WHERE url = ? ORDER BY id DESC""",
+            (url,),
+        ):
+            if compatible(terms, loads(row["terms"], [])):
+                return row
+    return None
+
+
+def find_same_role(
+    company: str, title: str, location: str | None, url: str | None, terms: list[str]
+) -> dict | None:
+    """Prefer the exact URL, then a compatible listing on another board."""
     key = role_key(company, title)
     with connect() as conn:
-        rows = conn.execute("SELECT id, company, title, location, url, raw_text FROM postings")
-        match = None
-        for r in rows:
-            if url and r["url"] == url:
-                return None
+        exact = _by_url(conn, url, terms)
+        if exact:
+            return dict(exact)
+        for r in conn.execute(
+            """SELECT id, company, title, location, terms, fit_score, found_by_job, url,
+                      raw_text IS NOT NULL AS has_text FROM postings"""
+        ):
             if (
-                match is None
-                and role_key(r["company"], r["title"]) == key
+                role_key(r["company"], r["title"]) == key
                 and same_place(r["location"], location)
+                and compatible(terms, loads(r["terms"], []))
             ):
-                match = dict(r)
-    return match
+                return dict(r)
+    return None
 
 
-def scored_roles(except_job: int | None = None) -> dict[tuple[str, str], list[str | None]]:
-    """Locations of already-scored postings, by role_key. except_job as in scored_urls."""
+def scored_listings(except_job: int | None):
+    """Exclude this job's own scores when resuming an interrupted search."""
     with connect() as conn:
-        rows = conn.execute(
-            """SELECT company, title, location FROM postings
+        return conn.execute(
+            """SELECT id, company, title, location, url, terms FROM postings
                WHERE fit_score IS NOT NULL
                  AND (? IS NULL OR found_by_job IS NULL OR found_by_job != ?)""",
             (except_job, except_job),
         ).fetchall()
-    roles: dict[tuple[str, str], list[str | None]] = {}
-    for r in rows:
-        roles.setdefault(role_key(r["company"], r["title"]), []).append(r["location"])
-    return roles
-
-
-def scored_urls(urls: list[str], except_job: int | None = None) -> set[str]:
-    """Which of these URLs belong to postings that already have a fit score.
-
-    except_job leaves out that job's own postings, so a job that's run again (after a plan
-    limit, say) still counts what it scored the first time.
-    """
-    wanted = [u for u in urls if u]
-    if not wanted:
-        return set()
-    marks = ", ".join("?" for _ in wanted)
-    with connect() as conn:
-        rows = conn.execute(
-            f"""SELECT url FROM postings
-                WHERE url IN ({marks}) AND fit_score IS NOT NULL
-                  AND (? IS NULL OR found_by_job IS NULL OR found_by_job != ?)""",
-            (*wanted, except_job, except_job),
-        ).fetchall()
-    return {r["url"] for r in rows}
 
 
 def update(posting_id: int, **fields) -> bool:

@@ -225,3 +225,36 @@ def test_every_page_shows_every_tab(profile_path):
         page = web.get(path).text
         nav = page[page.index("<nav>") : page.index("</nav>")]
         assert all(f">{t}</a>" in nav for t in tabs), (path, nav)
+
+
+def test_status_tracks_submitted_job_in_this_conversation(profile_path):
+    import asyncio
+
+    from career_fakes import FakeParams
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    params = FakeParams()
+    params.context = LLMContext(messages=[])
+    asyncio.run(
+        start_brief(
+            params,
+            kind="discover_postings",
+            start=True,
+            answers={
+                "term": "Summer 2027",
+                "ai_score": "all",
+                "search_beyond_boards": "yes",
+            },
+        )
+    )
+    submitted = params.result["job_id"]
+    newer = jobs.enqueue("discover_postings", {})
+    asyncio.run(job_status(params))
+    assert params.result["job"]["job_id"] == submitted
+    asyncio.run(job_status(params, job_id=newer))
+    assert params.result["job"]["job_id"] == newer
+    asyncio.run(job_status(params, recent=True))
+    assert params.result["jobs"][0]["job_id"] == newer
+    params.context = LLMContext(messages=[])
+    asyncio.run(job_status(params))
+    assert "jobs" in params.result

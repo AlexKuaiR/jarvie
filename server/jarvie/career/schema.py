@@ -1,12 +1,15 @@
-from ..storage import connect_with
+import re
+
+from ..storage import connect_with, dumps
 
 # Postings and application tracking. People and emails live in jarvie/outreach, which
 # works on its own; an email may point at a posting here, but doesn't have to.
 # List-valued columns (fields, skills, process) are stored as JSON text.
-CAREER_SCHEMA = """
+POSTINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS postings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    url TEXT UNIQUE,
+    url TEXT,
+    terms TEXT,
     source TEXT NOT NULL,           -- 'greenhouse', 'lever', 'ashby', 'simplify', 'handshake', 'web'
     ats TEXT,                       -- how you apply: 'greenhouse', 'workday', 'handshake', ...
     company TEXT NOT NULL,          -- company or lab
@@ -29,6 +32,10 @@ CREATE TABLE IF NOT EXISTS postings (
     found_at TEXT NOT NULL,
     found_by_job INTEGER
 );
+"""
+CAREER_SCHEMA = (
+    POSTINGS_SCHEMA
+    + """
 CREATE TABLE IF NOT EXISTS applications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     posting_id INTEGER NOT NULL UNIQUE REFERENCES postings(id),
@@ -58,11 +65,16 @@ CREATE TABLE IF NOT EXISTS status_events (
     at TEXT NOT NULL
 );
 """
+)
 
 
 # Columns added after the first release. CREATE TABLE IF NOT EXISTS doesn't change a
 # table that already exists, so a database made before them gets them added here.
 ADDED_COLUMNS = {"postings": {"resume": "TEXT"}}
+
+
+def title_terms(title: str) -> list[str]:
+    return re.findall(r"\b(?:spring|summer|fall|autumn|winter) 20\d{2}\b", title, re.I)
 
 
 def connect():
@@ -72,4 +84,24 @@ def connect():
         for col, sql_type in cols.items():
             if col not in have:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}")
+    # Older databases enforced URL uniqueness across recruiting cycles.
+    if "terms" not in {r[1] for r in conn.execute("PRAGMA table_info(postings)")}:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            columns = [r[1] for r in conn.execute("PRAGMA table_info(postings)")]
+            if "terms" not in columns:
+                names = ", ".join(columns)
+                conn.execute(POSTINGS_SCHEMA.replace("postings (", "postings_new ("))
+                conn.execute(f"INSERT INTO postings_new ({names}) SELECT {names} FROM postings")
+                for row in conn.execute("SELECT id, title FROM postings"):
+                    if terms := title_terms(row["title"]):
+                        conn.execute(
+                            "UPDATE postings_new SET terms = ? WHERE id = ?",
+                            (dumps(terms), row["id"]),
+                        )
+                conn.execute("DROP TABLE postings")
+                conn.execute("ALTER TABLE postings_new RENAME TO postings")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS posting_cycle ON postings(url, COALESCE(terms, '[]'))"
+    )
     return conn
