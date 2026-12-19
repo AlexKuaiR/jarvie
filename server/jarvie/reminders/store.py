@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from sqlite3 import Connection
+from zoneinfo import ZoneInfo
 
 from .. import autostart
 from ..config import TZ
@@ -12,7 +13,7 @@ from ..storage import connect_with
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reminders (
  id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 1, message TEXT NOT NULL,
- kind TEXT NOT NULL, anchor TEXT NOT NULL, next_due TEXT, repeat TEXT,
+ kind TEXT NOT NULL, timezone TEXT NOT NULL, anchor TEXT NOT NULL, next_due TEXT, repeat TEXT,
  status TEXT NOT NULL DEFAULT 'scheduled', error TEXT, occurrence_id INTEGER, delivered_at TEXT,
  source_type TEXT, source_id TEXT, offset_minutes INTEGER NOT NULL,
  source_checked_at TEXT, source_error TEXT
@@ -22,7 +23,7 @@ CREATE TABLE IF NOT EXISTS reminder_occurrences (
  id INTEGER PRIMARY KEY, reminder_id INTEGER NOT NULL REFERENCES reminders(id),
  revision INTEGER NOT NULL, due TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
  available TEXT NOT NULL, status TEXT NOT NULL, error TEXT, delivered_at TEXT,
- UNIQUE(reminder_id, revision)
+ acknowledged_at TEXT, UNIQUE(reminder_id, revision)
 );
 """
 
@@ -111,12 +112,13 @@ def create(
         due = instant(at)
     with _transaction() as conn:
         cur = conn.execute(
-            """INSERT INTO reminders(message,kind,anchor,next_due,repeat,source_type,
+            """INSERT INTO reminders(message,kind,timezone,anchor,next_due,repeat,source_type,
                 source_id,offset_minutes,source_checked_at)
-            VALUES(?,?,?,?,?,?,?,?,?)""",
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",
             (
                 _message(message),
                 kind,
+                TZ.key,
                 due.isoformat(),
                 due.isoformat(),
                 repeat,
@@ -135,9 +137,10 @@ def create(
 def _next(row: dict, now: datetime) -> str | None:
     if not row["repeat"]:
         return None
-    anchor = datetime.fromisoformat(row["anchor"]).astimezone(TZ)
+    zone = ZoneInfo(row["timezone"])
+    anchor = datetime.fromisoformat(row["anchor"]).astimezone(zone)
     days = 7 if row["repeat"] == "weekly" else 1
-    elapsed = (now.astimezone(TZ).date() - anchor.date()).days
+    elapsed = (now.astimezone(zone).date() - anchor.date()).days
     candidate = anchor + timedelta(days=max(0, elapsed // days) * days)
     if candidate.astimezone(UTC) <= now:
         candidate += timedelta(days=days)
@@ -201,6 +204,11 @@ def _change(
                 anchor = due = instant(at).isoformat()
             elif message is None or not due:
                 raise ValueError("Provide a message or new time for an active reminder")
+        if action in ("dismiss", "snooze") and row["delivered_at"]:
+            conn.execute(
+                "UPDATE reminder_occurrences SET acknowledged_at=? WHERE id=?",
+                (current.isoformat(), row["occurrence_id"]),
+            )
         conn.execute(
             """UPDATE reminder_occurrences SET status='superseded'
             WHERE reminder_id=? AND revision=? AND status IN ('leased','retry')""",

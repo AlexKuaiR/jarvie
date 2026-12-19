@@ -213,3 +213,19 @@ def test_failed_attempt_retries_same_occurrence():
     assert store.finish(second, later)
     assert read()["error"] is None
     assert not store.pending()
+
+
+def test_repeat_keeps_saved_timezone_and_records_acknowledgement(temp_db, monkeypatch):
+    import sqlite3
+    from zoneinfo import ZoneInfo
+
+    create(repeat="daily")
+    monkeypatch.setattr(store, "TZ", ZoneInfo("UTC"))
+    clock.tick(Fake(), now=DUE)
+    assert read()["next_due"] == (DUE + timedelta(hours=23)).isoformat()
+    store.snooze(1, 2, 5, now=DUE)
+    with sqlite3.connect(temp_db) as conn:
+        assert (
+            conn.execute("SELECT acknowledged_at FROM reminder_occurrences").fetchone()[0]
+            == DUE.isoformat()
+        )
