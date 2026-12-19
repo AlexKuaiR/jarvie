@@ -1,0 +1,215 @@
+"""No desktop calls, live data, worker launches, or network."""
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from jarvie import autostart, worker
+from jarvie.config import TZ
+from jarvie.reminders import clock, delivery, store
+
+pytestmark = pytest.mark.usefixtures("temp_db")
+NOW = datetime(2026, 3, 7, 8, tzinfo=TZ)
+DUE = datetime(2026, 3, 7, 9, tzinfo=TZ).astimezone(UTC)
+
+
+class Fake:
+    def __init__(self):
+        self.sent = []
+        self.playing = set()
+
+    def notify(self, row):
+        self.sent.append(row["id"])
+
+    def start_alarm(self, reminder_id):
+        self.playing.add(reminder_id)
+
+    def stop_alarm(self, reminder_id):
+        self.playing.remove(reminder_id)
+
+
+def create(**kwargs):
+    return store.create(message="check", at=DUE, now=NOW, **kwargs)
+
+
+def read():
+    (row,) = store.list_reminders()
+    return row
+
+
+def test_concurrent_claim_restart_and_stale_completion():
+    create()
+    with ThreadPoolExecutor(2) as pool:
+        claims = list(pool.map(store.claim, [DUE, DUE]))
+    (first,) = [row for row in claims if row]
+    later = DUE + timedelta(seconds=store.LEASE_SECONDS)
+    second = store.claim(later)
+    assert second["occurrence_id"] == first["occurrence_id"]
+    assert not store.finish(first, later)
+    assert store.finish(second, later)
+    assert read()["status"] == "delivered"
+    assert not store.claim(later)
+
+
+def test_edit_cancel_and_worker_wake(monkeypatch):
+    wakes = []
+    monkeypatch.setattr(autostart, "ensure_worker", lambda: wakes.append(store.pending()))
+    create()
+    assert worker.busy()
+    stale = store.claim(DUE)
+    store.edit(1, 1, message="new", now=NOW)
+    assert not store.valid_claim(stale, DUE)
+    with pytest.raises(ValueError):
+        store.cancel(1, 1)
+    assert not store.finish(stale, DUE)
+    store.cancel(1, 2)
+    assert not store.claim(DUE)
+    assert not store.pending()
+    assert wakes == [True, True]
+
+
+def test_retry_is_bounded_and_error_private(monkeypatch):
+    create()
+    output = Fake()
+
+    def fail(row):
+        output.sent.append(row["id"])
+        raise OSError("secret")
+
+    monkeypatch.setattr(output, "notify", fail)
+    for delta in (0, 1, 5, 15, 100):
+        clock.tick(output, now=DUE + timedelta(seconds=delta))
+    assert output.sent == [1] * 3
+    assert read()["status"] == "failed"
+    assert "secret" not in read()["error"]
+    assert not store.pending()
+
+
+@pytest.mark.parametrize(("repeat", "days"), [("daily", 1), ("weekly", 7)])
+def test_snooze_dst_and_late_coalescing(repeat, days):
+    create(repeat=repeat)
+    output = Fake()
+    clock.tick(output, now=DUE)
+    expected = DUE + timedelta(days=days, hours=-1)
+    assert read()["next_due"] == expected.isoformat()
+    store.snooze(1, 2, 10, now=DUE)
+    clock.tick(output, now=DUE + timedelta(minutes=10))
+    assert read()["next_due"] == expected.isoformat()
+    store.dismiss(1, 4)
+    assert read()["next_due"] == expected.isoformat()
+    late = expected + timedelta(days=21)
+    clock.tick(output, now=late)
+    clock.tick(output, now=late)
+    assert output.sent == [1] * 3
+    assert datetime.fromisoformat(read()["next_due"]) > late
+
+
+def test_timer_elapsed_fall_back():
+    start = datetime(2026, 11, 1, 1, 30, tzinfo=TZ)
+    row = store.create(message="timer", kind="timer", seconds=3600, now=start)
+    end = datetime.fromisoformat(row["next_due"]).astimezone(TZ)
+    assert end.hour == 1 and end.fold == 1
+
+
+def test_source_refresh():
+    create(source_type="task", source_id="7", offset_minutes=30)
+    assert store.sync_source(1, 1, at=None, error="offline", now=NOW)["next_due"] == DUE.isoformat()
+    store.dismiss(1, 1)
+    row = store.sync_source(1, 2, at=DUE, now=NOW)
+    assert row["status"] == "dismissed" and not row["source_error"]
+    moved = DUE + timedelta(days=1)
+    assert store.sync_source(1, 2, at=moved, now=NOW)["next_due"] == moved.isoformat()
+    assert store.sync_source(1, 3, at=None, now=NOW)["status"] == "cancelled"
+
+
+def test_alarm_restart_and_dismiss():
+    create(kind="alarm")
+    output = Fake()
+    active = set()
+    clock.tick(output, now=DUE, active=active)
+    assert output.playing == {1} and store.pending()
+    restarted = Fake()
+    clock.tick(restarted, now=DUE, active=set())
+    assert not restarted.playing
+    clock.tick(restarted, now=DUE + timedelta(seconds=2), active=set())
+    assert restarted.playing == {1} and not restarted.sent
+    store.dismiss(1, 2)
+    clock.tick(output, now=DUE, active=active)
+    assert not output.playing and not store.pending()
+
+
+def test_argv(monkeypatch):
+    calls = []
+    monkeypatch.setattr(delivery.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    message = '-e "hello"\n$(echo unsafe)'
+    delivery.Desktop().notify({"message": message, "kind": "alarm"})
+    assert calls[0][-3:] == ["--", message, "Jarvie alarm"]
+    assert message not in calls[0][2]
+
+
+def test_clock_runs_during_blocked_job(monkeypatch):
+    fired = threading.Event()
+    output = Fake()
+    monkeypatch.setattr(output, "notify", lambda row: fired.set())
+    monkeypatch.setattr(delivery, "Desktop", lambda: output)
+    monkeypatch.setattr(worker, "run_ticks", lambda ctx: None)
+    monkeypatch.setattr(worker.signal, "signal", lambda *args: None)
+
+    def blocked(ctx, stop):
+        current = datetime.now(UTC)
+        store.create(message="test", at=current, now=current - timedelta(seconds=1))
+        assert fired.wait(3)
+
+    monkeypatch.setattr(worker, "run_pending", blocked)
+    worker.main(["--once"])
+    assert read()["status"] == "delivered"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"at": NOW},
+        {"at": NOW.replace(tzinfo=None)},
+        {"kind": "timer", "seconds": 0},
+        {"kind": "timer", "seconds": True},
+        {"at": DUE, "repeat": "monthly"},
+        {"at": DUE, "source_type": "event"},
+    ],
+)
+def test_invalid(kwargs):
+    with pytest.raises(ValueError):
+        store.create(message="check", now=NOW, **kwargs)
+    assert not store.pending()
+
+
+def test_desktop_stops_and_reaps_alarm(monkeypatch):
+    from unittest.mock import Mock
+
+    player = Mock()
+    player.poll.return_value = None
+    launch = Mock(return_value=player)
+    monkeypatch.setattr(delivery.subprocess, "Popen", launch)
+    desktop = delivery.Desktop()
+    desktop.start_alarm(1)
+    desktop.start_alarm(1)
+    launch.assert_called_once()
+    desktop.stop_alarm(1)
+    player.terminate.assert_called_once()
+    player.wait.assert_called_once_with(timeout=1)
+    assert not desktop.players
+
+
+def test_failed_attempt_retries_same_occurrence():
+    create()
+    first = store.claim(DUE)
+    assert store.finish(first, DUE, "transient")
+    assert read()["error"] == "transient"
+    assert not store.claim(DUE)
+    later = DUE + timedelta(seconds=5)
+    second = store.claim(later)
+    assert first["occurrence_id"] == second["occurrence_id"]
+    assert store.finish(second, later)
+    assert read()["error"] is None
+    assert not store.pending()
