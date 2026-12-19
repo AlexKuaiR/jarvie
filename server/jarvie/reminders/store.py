@@ -361,7 +361,9 @@ def audio_failed(reminder_id: int, occurrence_id: int) -> None:
         )
 
 
-def alarm_updates(now: datetime, active: set[int]) -> tuple[set[int], dict[int, int]]:
+def alarm_updates(
+    now: datetime, active: set[int], *, include_links: bool
+) -> tuple[set[int], dict[int, int]]:
     """Claim each short sound pulse once, even if two workers are running."""
     with _transaction() as conn:
         ringing = {r[0] for r in conn.execute("SELECT id FROM reminders WHERE status='ringing'")}
@@ -371,8 +373,9 @@ def alarm_updates(now: datetime, active: set[int]) -> tuple[set[int], dict[int, 
                 """UPDATE reminder_occurrences SET available=?
                 WHERE available<=? AND id IN (
                     SELECT occurrence_id FROM reminders WHERE status='ringing'
+                    AND (? OR source_type IS NULL)
                 ) RETURNING reminder_id,id""",
-                ((now + timedelta(seconds=2)).isoformat(), now.isoformat()),
+                ((now + timedelta(seconds=2)).isoformat(), now.isoformat(), include_links),
             )
             play = {row[0]: row[1] for row in rows}
         return active - ringing, play

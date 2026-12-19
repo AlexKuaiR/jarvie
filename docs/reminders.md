@@ -27,7 +27,7 @@ Jarvie saves reminders in the same SQLite database as tasks. The local worker ch
 
 ## What happens when something changes
 
-- The worker checks linked tasks and calendar events once before delivering linked reminders and then roughly once a minute. Unlinked alarms and timers continue during the check. A calendar failure keeps the last saved time and records a warning. A slow lookup may delay linked alerts during startup.
+- The worker checks linked tasks and calendar events once before delivering linked reminders and then roughly once a minute. Linked alarms that were already ringing also wait for this check. A failed local database check retries every five seconds during startup. Unlinked alarms and timers continue during the check. A calendar failure keeps the last saved time and records a warning. A slow lookup may delay linked alerts during startup.
 - An open task needs both a date and a time. Completing or cancelling it, removing its time, deleting an event, or converting an event to all-day cancels the linked alert. Create a new alert after restoring a time.
 - A repeating 2:30 AM alert in the spring gap moves forward to 3:30 AM for that day. A repeated fall hour fires once, on the first occurrence. Specify an explicit UTC offset when entering a fixed time.
 - Alarm audio and the banner are attempted independently. If only the banner fails, the sound continues until dismissal or snooze. If audio cannot start, a successful banner is recorded with a warning. If playback exits with an error, the dashboard shows failure. Delivery failures retry up to three total attempts.

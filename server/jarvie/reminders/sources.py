@@ -1,5 +1,6 @@
 """Resolve exact source IDs outside the reminder clock."""
 
+import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 
@@ -53,13 +54,14 @@ def due(source_type: str, source_id: str, offset_minutes: int) -> datetime | Non
         raise ValueError("Offset out of range") from exc
 
 
-def refresh(source_type: str | None = None) -> None:
-    """Best effort after a committed write or on the worker's independent refresh cycle."""
+def refresh(source_type: str | None = None) -> bool:
+    """Return whether all local reads and writes completed, even during a calendar outage."""
     try:
         rows = store.list_reminders()
     except Exception as exc:
         logger.warning("Cannot list linked reminders: {}", type(exc).__name__)
-        return
+        return False
+    complete = True
     for row in rows:
         source = row["source_type"]
         if not source or (source_type and source != source_type) or not active(row):
@@ -67,6 +69,10 @@ def refresh(source_type: str | None = None) -> None:
         try:
             at = due(source, row["source_id"], row["offset_minutes"])
             error = None
+        except sqlite3.Error as exc:
+            logger.warning("Cannot read reminder source {}: {}", row["id"], type(exc).__name__)
+            complete = False
+            continue
         except Exception as exc:
             at = None
             error = str(exc) if isinstance(exc, ValueError) else "Source unavailable"
@@ -74,11 +80,13 @@ def refresh(source_type: str | None = None) -> None:
             store.sync_source(row["id"], row["revision"], at=at, error=error)
         except Exception as exc:
             logger.warning("Cannot sync reminder {}: {}", row["id"], type(exc).__name__)
+            complete = False
+    return complete
 
 
 def run(stop: threading.Event, ready: threading.Event) -> None:
     """Check linked alerts before their first delivery, even while jobs are blocked."""
     while not stop.is_set():
-        refresh()
-        ready.set()
-        stop.wait(60)
+        if refresh():
+            ready.set()
+        stop.wait(60 if ready.is_set() else 5)

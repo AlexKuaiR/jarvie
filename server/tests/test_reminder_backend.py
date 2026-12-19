@@ -289,3 +289,53 @@ def test_startup_refresh_gates_links_but_not_timers(monkeypatch):
     assert output.sent == [2]
     clock.tick(output, now=moved)
     assert output.sent == [2, 1]
+
+
+@pytest.mark.parametrize("deleted", [True, False])
+def test_restart_holds_linked_alarm_pulses_until_checked(monkeypatch, deleted):
+    from jarvie import calendar
+    from jarvie.reminders import sources
+
+    create(kind="alarm", source_type="event", source_id="lab")
+    create(kind="alarm")
+    for _ in range(2):
+        clock.tick(Fake(), now=DUE)
+
+    resumed = Fake()
+    pulse = DUE + timedelta(seconds=2)
+    clock.tick(resumed, now=pulse, include_links=False)
+    assert resumed.playing == {2}
+    event = None if deleted else {"id": "lab", "start": DUE.isoformat()}
+    monkeypatch.setattr(calendar, "live_event", lambda event_id: event)
+    sources.refresh()
+    clock.tick(resumed, now=pulse)
+    assert resumed.playing == ({2} if deleted else {1, 2})
+
+
+@pytest.mark.parametrize("operation", ["list_reminders", "sync_source", "get"])
+def test_startup_retries_failed_database_check_without_blocking_timers(monkeypatch, operation):
+    import sqlite3
+
+    from jarvie import tasks
+    from jarvie.reminders import sources
+
+    create(source_type="task", source_id="42")
+    store.create(kind="timer", message="Tea", seconds=3600, now=NOW)
+    ready, stop = threading.Event(), threading.Event()
+    output = Fake()
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tasks if operation == "get" else store, operation, locked)
+        patch.setattr(stop, "wait", lambda timeout: stop.set())
+        sources.run(stop, ready)
+    assert not ready.is_set()
+    clock.tick(output, now=DUE, include_links=ready.is_set())
+    assert output.sent == [2]
+    stop.clear()
+    monkeypatch.setattr(stop, "wait", lambda timeout: stop.set())
+    sources.run(stop, ready)
+    assert ready.is_set()
+    assert not store.pending()

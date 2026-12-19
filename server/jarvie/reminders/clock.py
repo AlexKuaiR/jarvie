@@ -42,7 +42,7 @@ def tick(
             if warning or error:
                 logger.warning("Reminder {}: {}", row["id"], warning or error)
         store.finish(row, store.instant(now), error, warning=warning, ringing=ringing)
-    stopped, play = store.alarm_updates(store.instant(now), active)
+    stopped, play = store.alarm_updates(store.instant(now), active, include_links=include_links)
     for reminder_id in stopped:
         output.stop_alarm(reminder_id)
         active.remove(reminder_id)
