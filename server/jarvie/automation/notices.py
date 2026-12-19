@@ -59,18 +59,21 @@ def tick(*, now: datetime | None = None) -> None:
         # Job IDs start at one. Keep a baseline marker even for an empty queue.
         first = conn.execute("INSERT OR IGNORE INTO automation_jobs VALUES (0)").rowcount
         for job in conn.execute(
-            """SELECT id, kind, status FROM jobs WHERE status IN ('done','failed')
+            """SELECT id, kind, status, finished_at FROM jobs WHERE status IN ('done','failed')
                AND id NOT IN (SELECT id FROM automation_jobs) ORDER BY id"""
         ).fetchall():
             conn.execute("INSERT INTO automation_jobs VALUES (?)", (job["id"],))
             if not first:
                 label = "job search" if job["kind"] == "discover_postings" else "background job"
                 outcome = "finished" if job["status"] == "done" else "failed"
-                _enqueue(conn, f"job:{job['id']}", f"Your {label} #{job['id']} {outcome}.", now)
+                finished = datetime.fromisoformat(job["finished_at"]) if job["finished_at"] else now
+                _enqueue(
+                    conn, f"job:{job['id']}", f"Your {label} #{job['id']} {outcome}.", finished
+                )
 
         for task in conn.execute(
-            """SELECT t.id, t.revision, t.priority, t.due_date, t.due_time FROM tasks t
-               JOIN automation_deadlines d ON t.id=d.id
+            """SELECT t.id, t.revision, t.priority, t.due_date, t.due_time, t.updated_at
+               FROM tasks t JOIN automation_deadlines d ON t.id=d.id
                WHERE t.revision != d.revision AND t.status='open'
                AND (t.due_date IS NOT d.due_date OR t.due_time IS NOT d.due_time)"""
         ):
@@ -81,7 +84,7 @@ def tick(*, now: datetime | None = None) -> None:
                 conn,
                 f"task:{task['id']}:{task['revision']}",
                 f"Task #{task['id']} deadline changed: {due}.",
-                now,
+                datetime.fromisoformat(task["updated_at"]),
                 task["priority"] == 1,
             )
         conn.execute(

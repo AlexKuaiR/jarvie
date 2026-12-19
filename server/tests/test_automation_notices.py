@@ -1,9 +1,10 @@
 import asyncio
-from datetime import datetime
+import threading
+from datetime import datetime, timedelta
 
 import pytest
 
-from jarvie import automation, job_notices, jobs
+from jarvie import automation, job_notices, jobs, tools
 from jarvie.automation import notices
 from jarvie.config import TZ
 from jarvie.interruptions import notice_route
@@ -35,7 +36,9 @@ def test_policy(monkeypatch):
     assert notice_route(DAY, urgent=True) == ("private", "shared room")
 
 
-def test_baseline_replay_and_digest():
+def test_baseline_replay_and_digest(monkeypatch):
+    monkeypatch.setattr(jobs, "_now", lambda: NIGHT.isoformat())
+    monkeypatch.setattr(store, "_now", lambda *args: NIGHT.isoformat())
     jobs.fail(jobs.enqueue("find_email", {}), "old")
     task = store.add("private", due_date="2027-01-01")
     notices.tick(now=DAY)
@@ -46,12 +49,12 @@ def test_baseline_replay_and_digest():
     job = jobs.enqueue("discover_postings", {})
     for _ in range(2):
         jobs.finish(job, {"summary": "private"}, 0, 0, 0.0)
-        notices.tick(now=NIGHT)
+        notices.tick(now=DAY + timedelta(days=1))
     rows = notices.recent()
     assert len(rows) == 2
     assert all("private" not in row["text"] for row in rows)
-    assert notices.claim(now=NIGHT) is None
-    assert "2 quiet-hours updates" in notices.claim(now=DAY)
+    assert all(row["status"] == "bundle" for row in rows)
+    assert "2 quiet-hours updates" in notices.claim(now=DAY + timedelta(days=1))
     assert notices.claim(now=DAY) is None
 
 
@@ -72,6 +75,7 @@ def test_briefing_and_delivery_policy(monkeypatch):
 
 
 def test_bot_skips_legacy_and_waits_for_idle(monkeypatch):
+    monkeypatch.setattr(jobs, "_now", lambda: DAY.isoformat())
     watcher = job_notices.JobWatcher()
     notices.tick(now=DAY)
     jobs.fail(jobs.enqueue("discover_postings", {}), "sensitive")
@@ -89,3 +93,43 @@ def test_bot_skips_legacy_and_waits_for_idle(monkeypatch):
     assert spoken == [notices.recent()[0]["text"]]
     assert "sensitive" not in spoken[0]
     assert notices.claim() is None
+
+
+def test_private_reconnect_has_no_legacy_job_or_task_recap(monkeypatch):
+    monkeypatch.setenv("JARVIE_SHARED_ROOM", "1")
+    notices.tick(now=DAY)
+    jobs.fail(jobs.enqueue("discover_postings"), "private")
+    notices.tick(now=DAY)
+    store.add("Private task", due_date=datetime.now(TZ).date().isoformat())
+    assert tools.briefing() is None
+    monkeypatch.delenv("JARVIE_SHARED_ROOM")
+    monkeypatch.setenv("JARVIE_QUIET_HOURS", "00:00-00:00")
+    text = tools.briefing()
+    assert "Private task" in text
+    assert "Recent background jobs" not in text
+
+
+def test_slow_claim_does_not_block_voice_or_interrupt_new_turn(monkeypatch):
+    loop_thread = threading.get_ident()
+    busy = iter([False, True, False, False])
+    calls = []
+
+    def delayed_claim():
+        assert threading.get_ident() != loop_thread
+        calls.append("claim")
+        return "ready"
+
+    monkeypatch.setattr(notices, "claim", delayed_claim)
+
+    def talking():
+        value = next(busy)
+        calls.append(value)
+        return value
+
+    async def speak(message):
+        assert message == "ready"
+        assert calls == [False, "claim", True, False, False]
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(job_notices.watch_jobs(job_notices.JobWatcher(), speak, talking, interval=0))

@@ -63,6 +63,7 @@ async def watch_jobs(
 
     reminders = ReminderNotices()
     waiting: list[dict] = []
+    pending_notice = None
     while True:
         await asyncio.sleep(interval)
         try:
@@ -73,8 +74,12 @@ async def watch_jobs(
             for message in messages:
                 await speak(message)
             if automated and not busy and not messages:
-                if message := notices.claim():
-                    await speak(message)
+                if pending_notice is None:
+                    pending_notice = await asyncio.to_thread(notices.claim)
+                # A new turn can begin while SQLite waits for another writer.
+                if pending_notice and not is_busy():
+                    await speak(pending_notice)
+                    pending_notice = None
         except sqlite3.Error as e:  # a locked database for a moment isn't fatal
             logger.warning("job notices: couldn't read jobs: {}", e)
         while waiting and not is_busy():

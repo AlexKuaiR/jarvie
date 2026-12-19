@@ -5,8 +5,9 @@ from datetime import datetime, time, timedelta
 from loguru import logger
 from pipecat.services.llm_service import FunctionCallParams
 
-from . import agenda, calendar, jobs, literature, note, papers
+from . import agenda, automation, calendar, jobs, literature, note, papers
 from .config import TZ
+from .interruptions import notice_route
 from .memory import store as memory_store
 from .reminders.tools import change_reminder, create_reminder, list_reminders
 from .tasks import list_tasks
@@ -48,6 +49,8 @@ def _memory_background() -> str | None:
 
 def briefing() -> str | None:
     now = datetime.now(TZ)
+    if automation.enabled() and notice_route(now)[0] != "speak":
+        return _memory_background()
     today = now.date()
 
     def urgent_first(tasks):  # priority 1 first, then the soonest
@@ -80,7 +83,7 @@ def briefing() -> str | None:
             "Both lists are most urgent first (priority 1, then soonest). Mention at most "
             "the two most urgent items across them in your greeting, briefly."
         )
-    recent_jobs = jobs.for_briefing()
+    recent_jobs = [] if automation.enabled() else jobs.for_briefing()
     finished = sum(job["status"] == "done" for job in recent_jobs)
     failed = sum(job["status"] == "failed" for job in recent_jobs)
     if finished or failed:
