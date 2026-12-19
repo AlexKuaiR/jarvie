@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 
 from loguru import logger
 
-from . import jobs
+from . import automation, jobs
 from .reminders.notices import ReminderNotices
 
 ANNOUNCED_KINDS = ("discover_postings",)
@@ -57,14 +57,24 @@ async def watch_jobs(
     interval: float = POLL_SECONDS,
 ) -> None:
     """Announce finished searches whenever nobody is talking. Runs until cancelled."""
+    automated = automation.enabled()
+    if automated:
+        from .automation import notices
+
     reminders = ReminderNotices()
     waiting: list[dict] = []
     while True:
         await asyncio.sleep(interval)
         try:
-            waiting += watcher.poll()
-            for message in reminders.poll(is_busy() or bool(waiting)):
+            if not automated:
+                waiting += watcher.poll()
+            busy = is_busy()
+            messages = reminders.poll(busy or bool(waiting))
+            for message in messages:
                 await speak(message)
+            if automated and not busy and not messages:
+                if message := notices.claim():
+                    await speak(message)
         except sqlite3.Error as e:  # a locked database for a moment isn't fatal
             logger.warning("job notices: couldn't read jobs: {}", e)
         while waiting and not is_busy():
