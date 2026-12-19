@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from jarvie import calendar, tasks
+from jarvie.config import TZ
 from jarvie.dashboard import create_app
 from jarvie.reminders import sources, store, tools
 
@@ -27,7 +28,7 @@ def row(monkeypatch):
         message="<Tea>",
         kind="timer",
         status="scheduled",
-        next_due="2030-01-01T12:00:00+00:00",
+        next_due=datetime.now(TZ).isoformat(),
         source_type=None,
     )
     monkeypatch.setattr(store, "list_reminders", lambda: [item])
@@ -132,3 +133,19 @@ def test_ambiguous_task_time_and_conflicting_schedule_do_not_create(monkeypatch)
     assert "unambiguous" in voice(tools.create_reminder, **link)["error"]
     assert "error" in voice(tools.create_reminder, **link, at="2030-01-01T12:00Z")
     create.assert_not_called()
+
+
+def test_shared_store_prevents_stale_dashboard_edit():
+    web = TestClient(create_app(), base_url="http://localhost:7861")
+    row = voice(tools.create_reminder, message="Tea", kind="timer", seconds=90)["reminder"]
+    path = f"/reminders/{row['id']}/edit"
+    web.post(path, data={"revision": row["revision"], "message": "Coffee"})
+    (current,) = voice(tools.list_reminders)["reminders"]
+    assert current["message"] == "Coffee"
+    voice(
+        tools.change_reminder, action="cancel", reminder_id=row["id"], revision=current["revision"]
+    )
+    response = web.post(path, data={"revision": current["revision"], "message": "Tea"})
+    assert "changed" in response.text
+    (saved,) = voice(tools.list_reminders)["reminders"]
+    assert saved["message"] == "Coffee" and saved["status"] == "cancelled"

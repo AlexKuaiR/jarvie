@@ -95,8 +95,18 @@ HANDLERS: dict[str, Handler] = {}
 # kind -> whether a job with these params calls a model. Jobs that don't (a board-only
 # search, an email lookup) still run after the daily AI budget is spent.
 USES_AI: dict[str, Callable[[dict], bool]] = {}
+
+
+def refresh_reminders(ctx: WorkerContext) -> None:
+    from .reminders import sources
+
+    if time.monotonic() >= ctx.extra.get("reminder_refresh_at", 0):
+        ctx.extra["reminder_refresh_at"] = time.monotonic() + 60
+        sources.refresh()
+
+
 # Things to do every loop besides jobs, e.g. send scheduled email. Each takes the context.
-TICKS: list[Callable[[WorkerContext], None]] = []
+TICKS: list[Callable[[WorkerContext], None]] = [refresh_reminders]
 # Checks that say "keep running" for an auto-started worker even with no jobs queued,
 # e.g. outreach emails scheduled to send later.
 BUSY_CHECKS: list[Callable[[], bool]] = [reminders.pending]
