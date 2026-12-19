@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Automation</h1>
+{% if not enabled %}
+<p>Automation is disabled. Set JARVIE_AUTOMATION=1 for the dashboard and worker to enable it.</p>
+{% else %}
+<h2>Daily briefings</h2>
+<p>Times shown in {{ timezone }}.</p>
+{% for row in schedules %}
+<h3>{{ row.name | capitalize }} · {{ row.trigger }} · {{ "Paused" if row.paused else "Enabled" }}</h3>
+<p>Next run · {{ "Paused" if row.paused else row.next_run.strftime("%Y-%m-%d %H:%M") }}</p>
+<p>Last outcome · {% if row.failed_slot %}Failed {{ row.failed_slot }} · {{ row.reason }}
+{% elif row.last_success %}Queued {{ row.last_success }}{% else %}Never run{% endif %}</p>
+{% set action = "resume" if row.paused else "pause" %}
+<form method="post" action="/automation/{{ row.name }}/{{ action }}">
+<button>{{ action | capitalize }} {{ row.name }}</button>
+</form>
+{% if row.failed_slot and not row.paused %}
+<form method="post" action="/automation/{{ row.name }}/retry">
+<input type="hidden" name="slot" value="{{ row.failed_slot }}">
+<button>Retry {{ row.name }}</button>
+</form>
+{% endif %}
+{% endfor %}
+<h2>Private notices</h2>
+{% for notice in feed %}
+<article>
+<p>{{ notice.created_at }} · {{ notice.status }}{% if notice.reason %} · {{ notice.reason }}{% endif %}</p>
+<p style="white-space: pre-line">{{ notice.text }}</p>
+</article>
+{% else %}<p>No notices yet.</p>{% endfor %}
+{% endif %}
+{% endblock %}
