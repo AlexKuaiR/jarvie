@@ -29,8 +29,13 @@ class Desktop:
 
     def start_alarm(self, reminder_id: int) -> None:
         player = self.players.get(reminder_id)
-        if player is not None and player.poll() is None:
-            return
+        if player is not None:
+            code = player.poll()
+            if code is None:
+                return
+            if code:
+                self.players.pop(reminder_id)
+                raise OSError("Alarm player failed")
         self.players[reminder_id] = subprocess.Popen(
             ["/usr/bin/afplay", "/System/Library/Sounds/Glass.aiff"]
         )

@@ -229,3 +229,63 @@ def test_repeat_keeps_saved_timezone_and_records_acknowledgement(temp_db, monkey
             conn.execute("SELECT acknowledged_at FROM reminder_occurrences").fetchone()[0]
             == DUE.isoformat()
         )
+
+
+@pytest.mark.parametrize("failed_output", ["notify", "start_alarm"])
+def test_alarm_keeps_working_output(failed_output, monkeypatch):
+    def fail(*args):
+        raise OSError("private detail")
+
+    create(kind="alarm")
+    output = Fake()
+    monkeypatch.setattr(output, failed_output, fail)
+    clock.tick(output, now=DUE)
+    row = read()
+    assert row["error"] and "private detail" not in row["error"]
+    if failed_output == "notify":
+        assert row["status"] == "ringing" and output.playing == {1}
+    else:
+        assert row["status"] == "delivered" and output.sent == [1]
+
+
+def test_failed_audio_process_stops_pulsing(monkeypatch):
+    from unittest.mock import Mock
+
+    create(kind="alarm")
+    output = delivery.Desktop()
+    monkeypatch.setattr(output, "notify", lambda row: None)
+    launch = Mock()
+    launch.return_value.poll.return_value = 1
+    monkeypatch.setattr(delivery.subprocess, "Popen", launch)
+    active = set()
+    for seconds in (0, 2, 4):
+        clock.tick(output, now=DUE + timedelta(seconds=seconds), active=active)
+    launch.assert_called_once()
+    assert read()["status"] == "failed"
+    assert read()["error"] == "Alarm playback failed"
+    assert not store.pending()
+
+
+def test_startup_refresh_gates_links_but_not_timers(monkeypatch):
+    from jarvie import calendar
+    from jarvie.reminders import sources
+
+    create(source_type="event", source_id="lab")
+    store.create(kind="timer", message="test", seconds=3600, now=NOW)
+    output = Fake()
+    ready, stop = threading.Event(), threading.Event()
+    moved = DUE + timedelta(hours=2)
+
+    def event(event_id):
+        stop.set()
+        return {"id": event_id, "start": moved.isoformat()}
+
+    monkeypatch.setattr(calendar, "live_event", event)
+    clock.tick(output, now=DUE, include_links=ready.is_set())
+    assert output.sent == [2]
+    sources.run(stop, ready)
+    assert ready.is_set()
+    clock.tick(output, now=DUE, include_links=ready.is_set())
+    assert output.sent == [2]
+    clock.tick(output, now=moved)
+    assert output.sent == [2, 1]

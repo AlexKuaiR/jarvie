@@ -5,10 +5,10 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from jarvie import agenda, calendar, worker
+from jarvie import agenda, calendar
 from jarvie.config import TZ
 from jarvie.dashboard import create_app
-from jarvie.reminders import clock, notices, store
+from jarvie.reminders import clock, notices, sources, store
 
 
 def test_moved_lab_without_voice(temp_db, monkeypatch):
@@ -46,7 +46,9 @@ def test_moved_lab_without_voice(temp_db, monkeypatch):
     client = TestClient(create_app(), base_url="http://127.0.0.1:7861")
     assert "Leave for lab" in client.get("/reminders").text
     event["start"] = day.replace(hour=15).isoformat()
-    worker.refresh_reminders(worker.WorkerContext())
+    clock.tick(Desktop(), now=original, include_links=False)
+    assert deliveries == []
+    sources.refresh()
     moved = original + timedelta(hours=1)
     (row,) = store.list_reminders()
     assert datetime.fromisoformat(row["next_due"]) == moved

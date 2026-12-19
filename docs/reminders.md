@@ -25,4 +25,11 @@ Jarvie saves reminders in the same SQLite database as tasks. The local worker ch
 4. To manage the worker manually, start the applications with `JARVIE_WORKER_AUTOSTART=0` and run `uv run --project server --locked --no-sync python -m jarvie.worker` in a separate terminal. Stop that worker with Ctrl-C. A detached worker can be stopped with SIGTERM. The worker also handles other jobs, so stopping it pauses those too.
 5. If an alert is missing, check worker availability, the next alert time, source status and delivery error on the dashboard. Restart the worker if unavailable. Verify notification permission before rescheduling a failed alert. A calendar outage means the most recently saved schedule may be stale.
 
+## What happens when something changes
+
+- The worker checks linked tasks and calendar events once before delivering linked reminders and then roughly once a minute. Unlinked alarms and timers continue during the check. A calendar failure keeps the last saved time and records a warning. A slow lookup may delay linked alerts during startup.
+- An open task needs both a date and a time. Completing or cancelling it, removing its time, deleting an event, or converting an event to all-day cancels the linked alert. Create a new alert after restoring a time.
+- A repeating 2:30 AM alert in the spring gap moves forward to 3:30 AM for that day. A repeated fall hour fires once, on the first occurrence. Specify an explicit UTC offset when entering a fixed time.
+- Alarm audio and the banner are attempted independently. If only the banner fails, the sound continues until dismissal or snooze. If audio cannot start, a successful banner is recorded with a warning. If playback exits with an error, the dashboard shows failure. Delivery failures retry up to three total attempts.
+
 A desktop alert and optional speech are separate outputs. Devices without a signed-in, awake Mac should use another alarm for time-critical commitments.

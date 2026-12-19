@@ -1,5 +1,6 @@
 """Resolve exact source IDs outside the reminder clock."""
 
+import threading
 from datetime import UTC, datetime, timedelta
 
 from loguru import logger
@@ -26,7 +27,7 @@ def due(source_type: str, source_id: str, offset_minutes: int) -> datetime | Non
         if task.status != "open":
             return None
         if not task.due_date or not task.due_time:
-            raise ValueError("Set a task due date and time first")
+            return None
         start = datetime.fromisoformat(f"{task.due_date}T{task.due_time}").replace(tzinfo=TZ)
         if start.utcoffset() != start.replace(fold=1).utcoffset():
             raise ValueError("Choose an unambiguous local task time")
@@ -37,7 +38,9 @@ def due(source_type: str, source_id: str, offset_minutes: int) -> datetime | Non
             raise ValueError("Calendar unavailable") from exc
         if event is None:
             return None
-        if event.get("id") != source_id or event.get("all_day") or event.get("recurrence"):
+        if event.get("all_day"):
+            return None
+        if event.get("id") != source_id or event.get("recurrence"):
             raise ValueError("Specify one timed event occurrence by ID")
         start = datetime.fromisoformat(event["start"])
         if start.tzinfo is None:
@@ -71,3 +74,11 @@ def refresh(source_type: str | None = None) -> None:
             store.sync_source(row["id"], row["revision"], at=at, error=error)
         except Exception as exc:
             logger.warning("Cannot sync reminder {}: {}", row["id"], type(exc).__name__)
+
+
+def run(stop: threading.Event, ready: threading.Event) -> None:
+    """Check linked alerts before their first delivery, even while jobs are blocked."""
+    while not stop.is_set():
+        refresh()
+        ready.set()
+        stop.wait(60)

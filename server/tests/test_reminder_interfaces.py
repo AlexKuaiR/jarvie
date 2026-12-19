@@ -149,3 +149,14 @@ def test_shared_store_prevents_stale_dashboard_edit():
     assert "changed" in response.text
     (saved,) = voice(tools.list_reminders)["reminders"]
     assert saved["message"] == "Coffee" and saved["status"] == "cancelled"
+
+
+def test_removing_task_time_retires_its_alert():
+    task_id = tasks.add("Lab", due_date="2030-01-01", due_time="09:00")
+    row = voice(tools.create_reminder, message="Leave", source_type="task", source_id=str(task_id))[
+        "reminder"
+    ]
+    assert row["next_due"]
+    tasks.update(task_id, due_time=None)
+    (saved,) = store.list_reminders()
+    assert saved["status"] == "cancelled" and saved["next_due"] is None

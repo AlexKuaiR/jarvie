@@ -269,7 +269,7 @@ MAX_ATTEMPTS = 3
 LEASE_SECONDS = 30
 
 
-def claim(now: datetime) -> dict | None:
+def claim(now: datetime, *, include_links: bool = True) -> dict | None:
     """Reuse the occurrence on lease expiry. Its attempt number fences stale completions."""
     now = instant(now)
     with _transaction() as conn:
@@ -277,9 +277,9 @@ def claim(now: datetime) -> dict | None:
             """SELECT r.*
             FROM reminders r LEFT JOIN reminder_occurrences o
             ON o.reminder_id=r.id AND o.revision=r.revision
-            WHERE r.next_due<=? AND (o.available IS NULL OR o.available<=?)
+            WHERE (? OR r.source_type IS NULL) AND r.next_due<=? AND (o.available IS NULL OR o.available<=?)
             ORDER BY r.next_due,r.id LIMIT 1""",
-            (now.isoformat(), now.isoformat()),
+            (include_links, now.isoformat(), now.isoformat()),
         ).fetchone()
         if not row:
             return None
@@ -304,7 +304,14 @@ def valid_claim(row: dict, now: datetime) -> bool:
         )
 
 
-def finish(row: dict, now: datetime, error: str | None = None) -> bool:
+def finish(
+    row: dict,
+    now: datetime,
+    error: str | None = None,
+    *,
+    warning: str | None = None,
+    ringing: bool = False,
+) -> bool:
     now = instant(now)
     retry = bool(error and row["attempts"] < MAX_ATTEMPTS)
     status = "retry" if retry else "failed" if error else "delivered"
@@ -316,7 +323,7 @@ def finish(row: dict, now: datetime, error: str | None = None) -> bool:
             (
                 status,
                 delivered,
-                error,
+                error or warning,
                 (now + timedelta(seconds=5 * row["attempts"] if retry else 2)).isoformat(),
                 row["occurrence_id"],
                 row["attempts"],
@@ -328,28 +335,44 @@ def finish(row: dict, now: datetime, error: str | None = None) -> bool:
         if retry:
             conn.execute("UPDATE reminders SET error=? WHERE id=?", (error, row["id"]))
         else:
-            if not error and row["kind"] == "alarm":
+            if not error and ringing:
                 status = "ringing"
             conn.execute(
                 """UPDATE reminders SET status=?,revision=revision+1,occurrence_id=?,
                 delivered_at=?,error=?,next_due=? WHERE id=?""",
-                (status, row["occurrence_id"], delivered, error, _next(row, now), row["id"]),
+                (
+                    status,
+                    row["occurrence_id"],
+                    delivered,
+                    error or warning,
+                    _next(row, now),
+                    row["id"],
+                ),
             )
         return True
 
 
-def alarm_updates(now: datetime, active: set[int]) -> tuple[set[int], set[int]]:
+def audio_failed(reminder_id: int, occurrence_id: int) -> None:
+    with _transaction() as conn:
+        conn.execute(
+            """UPDATE reminders SET status='failed',error='Alarm playback failed',revision=revision+1
+            WHERE id=? AND occurrence_id=? AND status='ringing'""",
+            (reminder_id, occurrence_id),
+        )
+
+
+def alarm_updates(now: datetime, active: set[int]) -> tuple[set[int], dict[int, int]]:
     """Claim each short sound pulse once, even if two workers are running."""
     with _transaction() as conn:
         ringing = {r[0] for r in conn.execute("SELECT id FROM reminders WHERE status='ringing'")}
-        play = set()
+        play = {}
         if ringing:
             rows = conn.execute(
                 """UPDATE reminder_occurrences SET available=?
                 WHERE available<=? AND id IN (
                     SELECT occurrence_id FROM reminders WHERE status='ringing'
-                ) RETURNING reminder_id""",
+                ) RETURNING reminder_id,id""",
                 ((now + timedelta(seconds=2)).isoformat(), now.isoformat()),
             )
-            play = {row[0] for row in rows}
+            play = {row[0]: row[1] for row in rows}
         return active - ringing, play
