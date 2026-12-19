@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
-from . import jobs
+from . import automation, jobs
 from .cli_models import SubscriptionLimit
 from .llm import AgentModel, LLMError, Usage, WriterModel
 from .reminders import clock, sources
@@ -101,7 +101,7 @@ USES_AI: dict[str, Callable[[dict], bool]] = {}
 TICKS: list[Callable[[WorkerContext], None]] = []
 # Checks that say "keep running" for an auto-started worker even with no jobs queued,
 # e.g. outreach emails scheduled to send later.
-BUSY_CHECKS: list[Callable[[], bool]] = [reminders.pending]
+BUSY_CHECKS: list[Callable[[], bool]] = [automation.enabled, reminders.pending]
 
 
 def handler(kind: str, uses_ai: Callable[[dict], bool] = lambda params: True):
@@ -119,6 +119,7 @@ def uses_ai(job: dict) -> bool:
 
 def _register_all() -> None:
     """Import the feature modules that register handlers and ticks (once)."""
+    from .automation import worker_handlers as _a  # noqa: F401
     from .career import worker_handlers  # noqa: F401
     from .outreach import worker_handlers as _o  # noqa: F401
 
@@ -272,6 +273,14 @@ def main(argv: list[str] | None = None) -> None:
     try:
         refresh.start()
         timer.start()
+        if automation.enabled():
+            # Baseline existing results before this worker completes its first job.
+            from .automation import notices
+
+            try:
+                notices.tick()
+            except sqlite3.Error as exc:
+                logger.warning("Automation baseline unavailable: {}", type(exc).__name__)
         while not stop.is_set():
             run_pending(ctx, stop)
             run_ticks(ctx)

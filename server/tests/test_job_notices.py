@@ -12,11 +12,6 @@ from jarvie import job_notices, jobs
 pytestmark = pytest.mark.usefixtures("temp_db")
 
 
-@pytest.fixture(autouse=True)
-def legacy_mode(monkeypatch):
-    monkeypatch.setattr(job_notices.automation, "enabled", lambda: False, raising=False)
-
-
 def finished_search(summary="You asked for 2. Job boards: saved 2, scored 2 of 2."):
     job_id = jobs.enqueue("discover_postings", {})
     jobs.finish(job_id, {"summary": summary}, 0, 0, 0.0)
