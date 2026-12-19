@@ -230,6 +230,9 @@ def create_app(allowed_hosts: tuple[str, ...] = DEFAULT_ALLOWED_HOSTS) -> FastAP
 def main() -> None:
     import uvicorn
 
+    from .reminders.notices import recover
+
+    recover()
     uvicorn.run(create_app(), host="127.0.0.1", port=7861, log_level="info")
 
 
