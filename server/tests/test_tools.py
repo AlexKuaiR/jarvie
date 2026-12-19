@@ -44,6 +44,9 @@ def test_tool_schemas_required_fields():
     schemas = LLMContext(tools=tools.ALL_TOOLS).tools.standard_tools
     required = {s.name: s.required for s in schemas}
     assert required == {
+        "list_reminders": [],
+        "create_reminder": ["message"],
+        "change_reminder": ["action", "reminder_id", "revision"],
         "get_events": [],
         "get_daily_briefing": [],
         "get_note": [],

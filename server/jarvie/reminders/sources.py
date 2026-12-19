@@ -1,0 +1,73 @@
+"""Resolve exact source IDs outside the reminder clock."""
+
+from datetime import UTC, datetime, timedelta
+
+from loguru import logger
+
+from .. import calendar, tasks
+from ..config import TZ
+from . import store
+
+
+def active(row: dict) -> bool:
+    return bool(row["next_due"]) or row["status"] in ("scheduled", "ringing")
+
+
+def due(source_type: str, source_id: str, offset_minutes: int) -> datetime | None:
+    if not isinstance(source_id, str) or not source_id.strip() or type(offset_minutes) is not int:
+        raise ValueError("Specify an exact source ID and integer offset")
+    if source_type == "task":
+        if not source_id.isascii() or not source_id.isdecimal() or not 0 < int(source_id) < 2**63:
+            raise ValueError("Specify an exact task ID")
+        try:
+            task = tasks.get(int(source_id))
+        except tasks.TaskNotFound:
+            return None
+        if task.status != "open":
+            return None
+        if not task.due_date or not task.due_time:
+            raise ValueError("Set a task due date and time first")
+        start = datetime.fromisoformat(f"{task.due_date}T{task.due_time}").replace(tzinfo=TZ)
+        if start.utcoffset() != start.replace(fold=1).utcoffset():
+            raise ValueError("Choose an unambiguous local task time")
+    elif source_type == "event":
+        try:
+            event = calendar.live_event(source_id)
+        except Exception as exc:
+            raise ValueError("Calendar unavailable") from exc
+        if event is None:
+            return None
+        if event.get("id") != source_id or event.get("all_day") or event.get("recurrence"):
+            raise ValueError("Specify one timed event occurrence by ID")
+        start = datetime.fromisoformat(event["start"])
+        if start.tzinfo is None:
+            raise ValueError("Event start needs a UTC offset")
+    else:
+        raise ValueError("Specify task or event and an exact source ID")
+    try:
+        return start.astimezone(UTC) - timedelta(minutes=offset_minutes)
+    except OverflowError as exc:
+        raise ValueError("Offset out of range") from exc
+
+
+def refresh(source_type: str | None = None) -> None:
+    """Best effort after a committed write or on the worker's independent refresh cycle."""
+    try:
+        rows = store.list_reminders()
+    except Exception as exc:
+        logger.warning("Cannot list linked reminders: {}", type(exc).__name__)
+        return
+    for row in rows:
+        source = row["source_type"]
+        if not source or (source_type and source != source_type) or not active(row):
+            continue
+        try:
+            at = due(source, row["source_id"], row["offset_minutes"])
+            error = None
+        except Exception as exc:
+            at = None
+            error = str(exc) if isinstance(exc, ValueError) else "Source unavailable"
+        try:
+            store.sync_source(row["id"], row["revision"], at=at, error=error)
+        except Exception as exc:
+            logger.warning("Cannot sync reminder {}: {}", row["id"], type(exc).__name__)

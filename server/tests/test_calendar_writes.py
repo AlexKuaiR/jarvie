@@ -617,3 +617,15 @@ def test_check_times_orders_the_repeated_fall_back_hour_by_instant():
     for start, end in ((first, first), (second, second), (second, first)):
         with pytest.raises(ValueError):
             calendar.check_times(start, end)
+
+
+def test_live_event_distinguishes_removed_from_unavailable(monkeypatch):
+    service = FakeCalendar([timed("abc", at(9), at(10)), {"id": "gone", "status": "cancelled"}])
+    monkeypatch.setattr(calendar, "_service", lambda: service)
+    assert calendar.live_event("abc")["start"] == at(9).isoformat()
+    assert calendar.live_event("gone") is None
+    service.fail["get"] = [404, 410, 503]
+    assert calendar.live_event("abc") is None
+    assert calendar.live_event("abc") is None
+    with pytest.raises(HttpError):
+        calendar.live_event("abc")
