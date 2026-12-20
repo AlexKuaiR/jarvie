@@ -22,6 +22,7 @@ Run the bot using::
 
 import asyncio
 import os
+from contextlib import suppress
 from datetime import datetime
 
 from dotenv import load_dotenv
@@ -293,6 +294,8 @@ async def run_bot(transport: BaseTransport):
     finally:
         if job_notice_task is not None:
             job_notice_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await job_notice_task
 
 
 async def bot(runner_args: RunnerArguments):

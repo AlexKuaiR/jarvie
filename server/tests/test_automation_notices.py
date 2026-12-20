@@ -221,3 +221,78 @@ def test_interrupted_digest_restores_only_its_own_rows(monkeypatch):
     assert [item["status"] for item in notices.recent()] == ["bundle", "bundle", "claimed"]
     assert "2 quiet-hours updates" in notices.claim(now=DAY).text
     assert notices.claim(now=DAY) is None
+
+
+@pytest.mark.parametrize("disconnect", [True, False])
+def test_pending_turn_is_bundled_while_still_busy(monkeypatch, disconnect):
+    class Clock(datetime):
+        current = NIGHT - timedelta(minutes=1)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.current
+
+    monkeypatch.setattr(notices, "datetime", Clock)
+    notices.publish("pending", "private details")
+    morning = DAY + timedelta(days=1)
+    checks = 0
+    spoken = []
+
+    def busy():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            return True  # A new turn starts after the claim but before quiet hours.
+        if checks == 3:
+            Clock.current = NIGHT
+            if disconnect:
+                raise asyncio.CancelledError
+            return True
+        if checks >= 4:
+            Clock.current = morning
+        if checks > 6:
+            pytest.fail("morning digest was lost")
+        return False
+
+    async def speak(message):
+        spoken.append(message)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(job_notices.watch_jobs(job_notices.JobWatcher(), speak, busy, interval=0))
+    if disconnect:
+        assert notices.recent()[0]["status"] == "bundle"
+        spoken.append(notices.claim(now=morning).text)
+    assert spoken == ["You have 1 quiet-hours update on the dashboard."]
+    assert notices.claim(now=morning) is None
+
+
+def test_disconnect_during_claim_restores_unspoken_notice(monkeypatch):
+    monkeypatch.setenv("JARVIE_QUIET_HOURS", "00:00-00:00")
+    notices.publish("in-flight", "private")
+    claim = notices.claim
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def blocked_claim():
+            result = claim()
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            return result
+
+        monkeypatch.setattr(notices, "claim", blocked_claim)
+        watcher = asyncio.create_task(
+            job_notices.watch_jobs(job_notices.JobWatcher(), pytest.fail, lambda: False, interval=0)
+        )
+        await asyncio.wait_for(started.wait(), timeout=5)
+        monkeypatch.setenv("JARVIE_SHARED_ROOM", "1")
+        watcher.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+    asyncio.run(scenario())
+    assert notices.recent()[0]["status"] == "private"
