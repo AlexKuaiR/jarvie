@@ -77,8 +77,15 @@ async def watch_jobs(
                 if pending_notice is None:
                     pending_notice = await asyncio.to_thread(notices.claim)
                 # A new turn can begin while SQLite waits for another writer.
-                if pending_notice and not is_busy():
-                    await speak(pending_notice)
+                if pending_notice:
+                    busy = is_busy()
+                    status, reason = pending_notice.route()
+                    if status != "speak":
+                        await asyncio.to_thread(pending_notice.hold, status, reason)
+                    elif busy:
+                        continue
+                    else:
+                        await speak(pending_notice.text)
                     pending_notice = None
         except sqlite3.Error as e:  # a locked database for a moment isn't fatal
             logger.warning("job notices: couldn't read jobs: {}", e)

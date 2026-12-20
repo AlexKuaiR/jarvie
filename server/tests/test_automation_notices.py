@@ -54,7 +54,7 @@ def test_baseline_replay_and_digest(monkeypatch):
     assert len(rows) == 2
     assert all("private" not in row["text"] for row in rows)
     assert all(row["status"] == "bundle" for row in rows)
-    assert "2 quiet-hours updates" in notices.claim(now=DAY + timedelta(days=1))
+    assert "2 quiet-hours updates" in notices.claim(now=DAY + timedelta(days=1)).text
     assert notices.claim(now=DAY) is None
 
 
@@ -65,7 +65,7 @@ def test_briefing_and_delivery_policy(monkeypatch):
     notices.publish("daily", "duplicate")
     assert notices.claim() is None
     monkeypatch.delenv("JARVIE_FOCUS")
-    assert notices.claim() == "first"
+    assert notices.claim().text == "first"
     notices.publish("daily", "again")
     assert notices.claim() is None
     notices.publish("other", "sensitive")
@@ -110,6 +110,7 @@ def test_private_reconnect_has_no_legacy_job_or_task_recap(monkeypatch):
 
 
 def test_slow_claim_does_not_block_voice_or_interrupt_new_turn(monkeypatch):
+    monkeypatch.setenv("JARVIE_QUIET_HOURS", "00:00-00:00")
     loop_thread = threading.get_ident()
     busy = iter([False, True, False, False])
     calls = []
@@ -117,7 +118,7 @@ def test_slow_claim_does_not_block_voice_or_interrupt_new_turn(monkeypatch):
     def delayed_claim():
         assert threading.get_ident() != loop_thread
         calls.append("claim")
-        return "ready"
+        return notices.Claim("ready", ("key",))
 
     monkeypatch.setattr(notices, "claim", delayed_claim)
 
@@ -133,3 +134,90 @@ def test_slow_claim_does_not_block_voice_or_interrupt_new_turn(monkeypatch):
 
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(job_notices.watch_jobs(job_notices.JobWatcher(), speak, talking, interval=0))
+
+
+def test_overnight_deadline_followed_by_daytime_title_edit(monkeypatch):
+    task = store.add("Original", due_date="2027-01-01")
+    notices.tick(now=DAY)
+    monkeypatch.setattr(store, "_now", lambda *args: NIGHT.isoformat())
+    store.update(task, due_date="2027-01-02")
+    morning = DAY + timedelta(days=1)
+    monkeypatch.setattr(store, "_now", lambda *args: morning.isoformat())
+    store.update(task, title="Updated")
+    notices.tick(now=morning)
+    assert notices.recent()[0]["status"] == "bundle"
+    assert notices.recent()[0]["created_at"] == NIGHT.isoformat()
+
+
+def test_new_turn_crosses_quiet_boundary(monkeypatch):
+    class Clock(datetime):
+        current = NIGHT - timedelta(minutes=1)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.current
+
+    monkeypatch.setattr(notices, "datetime", Clock)
+    notices.publish("late", "private details")
+    calls = 0
+
+    def busy():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            Clock.current = NIGHT
+            return True
+        if calls > 4:
+            raise asyncio.CancelledError
+        return False
+
+    async def speak(message):
+        pytest.fail("no speech during quiet hours")
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(job_notices.watch_jobs(job_notices.JobWatcher(), speak, busy, interval=0))
+    assert notices.recent()[0]["status"] == "bundle"
+    assert notices.claim(now=DAY + timedelta(days=1))
+    assert notices.claim(now=DAY + timedelta(days=1)) is None
+
+
+def test_claim_reads_clock_after_acquiring_sqlite_lock(monkeypatch):
+    class Clock(datetime):
+        current = NIGHT - timedelta(minutes=1)
+
+        @classmethod
+        def now(cls, tz):
+            return cls.current
+
+    monkeypatch.setattr(notices, "datetime", Clock)
+    notices.publish("locked", "private")
+    connect = notices.connect_with
+
+    def crossing_boundary(schema):
+        conn = connect(schema)
+
+        def wait_for_writer(statement):
+            if statement == "BEGIN IMMEDIATE":
+                Clock.current = NIGHT
+
+        conn.set_trace_callback(wait_for_writer)
+        return conn
+
+    monkeypatch.setattr(notices, "connect_with", crossing_boundary)
+    assert notices.claim() is None
+    assert notices.recent()[0]["status"] == "bundle"
+
+
+def test_interrupted_digest_restores_only_its_own_rows(monkeypatch):
+    monkeypatch.setenv("JARVIE_QUIET_HOURS", "00:00-00:00")
+    notices.publish("older", "already spoken")
+    assert notices.claim(now=DAY).text == "already spoken"
+    notices.publish("first", "one")
+    notices.publish("second", "two")
+    monkeypatch.delenv("JARVIE_QUIET_HOURS")
+    assert notices.claim(now=NIGHT) is None
+    digest = notices.claim(now=DAY)
+    digest.hold("defer", "focus")
+    assert [item["status"] for item in notices.recent()] == ["bundle", "bundle", "claimed"]
+    assert "2 quiet-hours updates" in notices.claim(now=DAY).text
+    assert notices.claim(now=DAY) is None
