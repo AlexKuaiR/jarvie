@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import threading
 
 import pytest
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -88,15 +89,14 @@ def test_trimming_messages_does_not_resurface_saved_turns():
     assert user_turns_since_last_save(ctx) == ["new"]
 
 
-def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
+@pytest.fixture
+def bot_session(monkeypatch):
     """Drives the real on_client_ready handler in bot.run_bot with stubbed services."""
-    from pipecat.frames.frames import LLMRunFrame
-
     # Re-import under conftest's load_dotenv stub; bot loads .env at import time.
     monkeypatch.delitem(sys.modules, "bot", raising=False)
     import bot
 
-    captured = {}
+    captured = {"events": []}
 
     class Fake:
         Settings = staticmethod(lambda **kw: None)
@@ -111,7 +111,11 @@ def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
             return None
 
         def event_handler(self, name):
-            return lambda fn: fn
+            def register(fn):
+                captured.setdefault("handlers", {})[name] = fn
+                return fn
+
+            return register
 
     class FakePair:
         def __new__(cls, *args, **kwargs):
@@ -123,19 +127,15 @@ def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
             self.rtvi = self
             captured["task"] = self
 
-        def event_handler(self, name):
-            def register(fn):
-                captured.setdefault("handlers", {})[name] = fn
-                return fn
-
-            return register
+        async def cancel(self):
+            captured["events"].append("pipeline cancelled")
 
         async def queue_frames(self, frames):
             self.queued.extend(frames)
 
     class FakeRunner(Fake):
         async def run(self, task):
-            await captured["handlers"]["on_client_ready"](task)
+            await captured["scenario"](task, captured["handlers"])
 
     class FakeContext(LLMContext):
         def __init__(self, *args, **kwargs):
@@ -143,7 +143,13 @@ def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
             captured["context"] = self
 
     async def fake_watch_jobs(*args, **kwargs):
-        return None
+        captured["events"].append("watcher started")
+        try:
+            await asyncio.Future()
+        finally:
+            # Make stopping asynchronous so cancellation alone cannot pass the test.
+            await asyncio.sleep(0)
+            captured["events"].append("watcher stopped")
 
     for name in (
         "DeepgramSTTService",
@@ -165,8 +171,61 @@ def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
     monkeypatch.setattr(bot, "watch_jobs", fake_watch_jobs)
     monkeypatch.setattr(bot, "briefing", lambda: "Briefing: 3 emails")
 
-    asyncio.run(bot.run_bot(Fake()))
+    def run(scenario):
+        captured["scenario"] = scenario
+        asyncio.run(bot.run_bot(Fake()))
+        return captured
 
+    return run
+
+
+@pytest.mark.parametrize("ready_first", [True, False])
+def test_disconnect_stops_watcher_before_pipeline_and_blocks_late_ready(bot_session, ready_first):
+    async def scenario(task, handlers):
+        if ready_first:
+            await handlers["on_client_ready"](task)
+        disconnect = asyncio.create_task(handlers["on_client_disconnected"](None, None))
+        await asyncio.sleep(0)
+        await handlers["on_client_ready"](task)
+        await disconnect
+
+    captured = bot_session(scenario)
+    expected = ["watcher started", "watcher stopped"] if ready_first else []
+    assert captured["events"] == [*expected, "pipeline cancelled"]
+    assert len(captured["task"].queued) == int(ready_first)
+
+
+def test_disconnect_during_briefing_never_queues_a_late_greeting(bot_session, monkeypatch):
+    async def scenario(task, handlers):
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def briefing():
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(5)
+            return "Late briefing"
+
+        monkeypatch.setattr(sys.modules["bot"], "briefing", briefing)
+        ready = asyncio.create_task(handlers["on_client_ready"](task))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await handlers["on_client_disconnected"](None, None)
+        release.set()
+        await ready
+
+    captured = bot_session(scenario)
+    assert captured["events"] == ["watcher started", "watcher stopped", "pipeline cancelled"]
+    assert captured["task"].queued == []
+
+
+def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(bot_session):
+    from pipecat.frames.frames import LLMRunFrame
+
+    async def scenario(task, handlers):
+        await handlers["on_client_ready"](task)
+
+    captured = bot_session(scenario)
+    assert captured["events"] == ["watcher started", "watcher stopped"]
     ctx = captured["context"]
     assert any("Briefing: 3 emails" in str(m["content"]) for m in ctx.get_messages())
     assert user_turns_since_last_save(ctx) == []

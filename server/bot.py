@@ -242,6 +242,17 @@ async def run_bot(transport: BaseTransport):
     talking = set()
     job_watcher = JobWatcher()
     job_notice_task = None
+    closing = False
+
+    async def stop_job_notices():
+        nonlocal closing
+        if not closing:
+            closing = True
+            if job_notice_task is not None:
+                job_notice_task.cancel()
+        if job_notice_task is not None:
+            with suppress(asyncio.CancelledError):
+                await job_notice_task
 
     def track_talking(aggregator, started, stopped, who):
         @aggregator.event_handler(started)
@@ -264,12 +275,16 @@ async def run_bot(transport: BaseTransport):
     @task.rtvi.event_handler("on_client_ready")
     async def on_client_ready(rtvi):
         nonlocal job_notice_task
+        if closing:
+            return
         if job_notice_task is None:
             job_notice_task = asyncio.create_task(
                 watch_jobs(job_watcher, speak_notice, lambda: bool(talking))
             )
         # Kick off the conversation
         brief = await asyncio.to_thread(briefing)
+        if closing:
+            return
         greeting = GREETING
         if brief:
             greeting = f"{greeting}\n{brief}"
@@ -285,17 +300,17 @@ async def run_bot(transport: BaseTransport):
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
         logger.info("Client disconnected")
-        await task.cancel()
+        try:
+            await stop_job_notices()
+        finally:
+            await task.cancel()
 
     runner = PipelineRunner(handle_sigint=False)
 
     try:
         await runner.run(task)
     finally:
-        if job_notice_task is not None:
-            job_notice_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await job_notice_task
+        await stop_job_notices()
 
 
 async def bot(runner_args: RunnerArguments):
