@@ -36,7 +36,7 @@ uv run python training/record_session.py --list     # every section and how many
   Enter = keep, r = redo, p = play back, s = discard and skip:
 ```
 Only text outside (parentheses) is said; the parentheses say *how*. For `name-*` say **only the name**,
-nothing after it.
+nothing after it. Wait for the beep to finish before speaking: a first word that starts early is lost.
 
 ## 2. Training sessions
 

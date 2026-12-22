@@ -89,6 +89,35 @@ def test_check_take():
     assert any("no clear speech" in p for p in rs.check_take(noise.astype("float32")))
 
 
+def test_check_take_warns_when_the_start_is_missing():
+    t = np.arange(int(4 * rs.SR)) / rs.SR
+    noise = np.random.default_rng(0).normal(0, 0.002, t.size)
+    late = noise + 0.3 * np.sin(2 * np.pi * 200 * t) * (t < 1.0)  # already talking at 0 s
+    assert any("first word" in p for p in rs.check_take(late.astype("float32")))
+    both = noise + 0.3 * np.sin(2 * np.pi * 200 * t) * ((t < 1.0) | (t > 3.0))
+    assert len(rs.check_take(both.astype("float32"))) == 2  # both ends reported
+
+
+def test_long_take_is_saved_and_warns_if_the_mic_was_dead(monkeypatch, capsys):
+    saved = fake_session(monkeypatch, [""] * 3)
+    section = rs.parse_prompts("[e] kind=neg similarity=not-similar minutes=1\ntalk")["e"]
+    room = np.random.default_rng(0).normal(0, 0.002, 60 * rs.SR).astype("float32")
+    talk = room.copy()
+    talk[: 5 * rs.SR] *= 50  # talking for 5 s, then a quiet room
+    dropped = talk.copy()
+    dropped[30 * rs.SR :] = 0  # the mic stops delivering audio halfway
+
+    def warnings_for(audio):
+        monkeypatch.setattr(rs, "record", lambda seconds: audio)
+        rs.run_section(section, session_args())
+        return capsys.readouterr().out
+
+    assert "WARNING" not in warnings_for(talk)
+    assert "almost silent" in warnings_for(np.zeros_like(talk))
+    assert "about 30 s" in warnings_for(dropped)
+    assert len(saved) == 3  # kept every time
+
+
 def test_save_names_and_manifest(tmp_path):
     section = rs.parse_prompts("[x] kind=pos pace=normal\njarvie, wake up")["x"]
     args = type(

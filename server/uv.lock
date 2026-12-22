@@ -3252,7 +3252,7 @@ provides-extras = ["apply"]
 [package.metadata.requires-dev]
 dev = [
     { name = "ipykernel", specifier = ">=7.4.0" },
-    { name = "livekit-wakeword", specifier = ">=0.3.0" },
+    { name = "livekit-wakeword", specifier = "==0.3.0" },
     { name = "matplotlib", specifier = ">=3.11.2" },
     { name = "onnxruntime", specifier = ">=1.23.2" },
     { name = "pandas", specifier = ">=2.3.3" },

@@ -24,6 +24,9 @@ ORIGINAL_RIR = FakeAugmentor.apply_rir  # captured before any patching
 
 def fake_livekit(calls: Counter, seen: dict) -> SimpleNamespace:
     augment_module = SimpleNamespace(AudioAugmentor=FakeAugmentor)
+    generate_module = SimpleNamespace(
+        generate_adversarial_phrases=lambda **kw: [f"automatic {i}" for i in range(3000)]
+    )
 
     class Config(SimpleNamespace):
         @property
@@ -32,6 +35,7 @@ def fake_livekit(calls: Counter, seen: dict) -> SimpleNamespace:
 
     def run_generate(cfg):
         calls["generate", cfg.model_name] += 1
+        seen["negatives", cfg.model_name] = generate_module.generate_adversarial_phrases()
         for split in wp.SPLITS:
             d = cfg.model_output_dir / split
             d.mkdir(parents=True, exist_ok=True)
@@ -87,6 +91,7 @@ def fake_livekit(calls: Counter, seen: dict) -> SimpleNamespace:
         run_export=run_export,
         run_eval=run_eval,
         augment_module=augment_module,
+        generate_module=generate_module,
         WakeWordTrainer=Trainer,
         load_weights=lambda path: {"weights_from": str(path)},
     )
@@ -338,6 +343,48 @@ def test_incomplete_augmentation_is_redone(setup):
     assert calls["augment", "jarvie_wake"] == 2
 
 
+def test_interrupted_pruning_keeps_the_extracted_features(setup, monkeypatch):
+    # Features used to be extracted again from whichever WAVs pruning had left.
+    make, calls, _, root = setup
+    real_unlink, deleted = Path.unlink, []
+
+    def unlink(self, *args, **kwargs):
+        if len(deleted) == 10:
+            raise KeyboardInterrupt  # the pod stops partway through the cleanup
+        deleted.append(self)
+        real_unlink(self, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", unlink)
+        with pytest.raises(KeyboardInterrupt):
+            make().run("A", models=["jarvie_wake"])
+
+    make().run("A", models=["jarvie_wake"])
+    assert calls["extract", "jarvie_wake"] == 1
+    assert calls["augment", "jarvie_wake"] == 1
+    aug_dir = next((root / "stages/aug").glob("jarvie_wake-*"))
+    assert (aug_dir / "_done.json").exists()
+    for split in wp.SPLITS:  # and the cleanup was finished
+        assert len(list((aug_dir / "jarvie_wake" / split).glob("*_r0.wav"))) == 5
+
+
+def test_listed_negatives_are_mixed_through_the_automatic_ones(setup):
+    make, _, seen, _ = setup
+    listed = ["jacky wake up", "jarvis wake up", "wake up"]
+    pipe = make(negatives={"jarvie_wake": listed})
+    original = pipe.lk.generate_module.generate_adversarial_phrases
+    pipe.run("B")
+    phrases = seen["negatives", "jarvie_wake"]
+    counts = Counter(p for p in phrases if p in listed)
+    assert sum(counts.values()) / len(phrases) == pytest.approx(wp.LISTED_NEGATIVE_SHARE, abs=0.05)
+    assert max(counts.values()) - min(counts.values()) <= 1  # every phrase equally often
+    for i in range(0, len(phrases) - 500, 500):  # spread out, not one block
+        assert any(p in listed for p in phrases[i : i + 500])
+    assert len(phrases) - sum(counts.values()) == 3000  # no automatic phrase was lost
+    assert len(seen["negatives", "jarvie_sleep"]) == 3000  # nothing listed: untouched
+    assert pipe.lk.generate_module.generate_adversarial_phrases is original
+
+
 # --- GPU memory release between stages ---------------------------------------
 
 
@@ -463,6 +510,19 @@ def test_m4_fine_tunes_from_b(setup):
     assert seen["warm_started", "jarvie_wake"] is True
     assert "jarvie_wake.pt" in seen["init_state"]["weights_from"]
     assert (root / "models/jarvie_wake__B+real-v1-syn10__ft.onnx").exists()
+
+
+def test_m4_refuses_weights_trained_on_other_phrases(setup):
+    make, _, seen, root = setup
+    add_real_recordings(root)
+    make().run("B", models=["jarvie_wake"])
+    pipe = make(phrases={"jarvie_wake": ["jarvie, wake up", "jarvie, are you up"]})
+    m4 = dict(trial="ft", real="v1", synthetic_share=0.1, init_from=("B", "base"))
+    with pytest.raises(RuntimeError, match="different phrases"):
+        pipe.run("B", **m4)
+    pipe.run("B")
+    pipe.run("B", **m4)  # the new B is fine
+    assert seen["warm_started", "jarvie_wake"] is True
 
 
 def test_new_options_dont_change_existing_cache_keys(setup):

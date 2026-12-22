@@ -30,6 +30,7 @@ import contextlib
 import csv
 import gc
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -149,6 +150,11 @@ _GEN_KEYS = [
 ]
 
 
+# Part of each model's synthetic negatives that comes from the phrases you list in `negatives`.
+# livekit adds them to tens of thousands of automatic ones, so on its own it says each about once.
+LISTED_NEGATIVE_SHARE = 0.25
+
+
 def settings_key(settings: Any) -> str:
     """Short, stable hash of a settings structure; names a cached stage folder."""
     blob = json.dumps(settings, sort_keys=True, default=str)
@@ -169,6 +175,7 @@ def _load_livekit() -> SimpleNamespace:
         run_train,
     )
     from livekit.wakeword.data import augment as augment_module
+    from livekit.wakeword.data import generate as generate_module
     from livekit.wakeword.training.trainer import WakeWordTrainer
 
     cpus = available_cpus()
@@ -190,6 +197,7 @@ def _load_livekit() -> SimpleNamespace:
         run_export=run_export,
         run_eval=run_eval,
         augment_module=augment_module,
+        generate_module=generate_module,
         WakeWordTrainer=WakeWordTrainer,
         load_weights=lambda path: torch.load(path, map_location="cpu"),
     )
@@ -262,6 +270,35 @@ def _augmentation_patch(augment_module, patch: dict | None) -> Iterator[None]:
         yield
     finally:
         cls.apply_rir, cls.mix_with_background = original_rir, original_mix
+
+
+@contextlib.contextmanager
+def _listed_negatives_patch(generate_module, listed: list[str]) -> Iterator[None]:
+    """Temporarily mix your listed negatives into livekit's automatic ones.
+
+    livekit speaks its negative phrases in list order and trains on the clips in that same order,
+    so the listed phrases are spread evenly through the list instead of forming one block.
+    """
+    if not listed:
+        yield
+        return
+    original = generate_module.generate_adversarial_phrases
+
+    def mixed(*args, **kwargs):
+        phrases, out = itertools.cycle(listed), []
+        for automatic in original(*args, **kwargs):
+            out.append(automatic)
+            # Random spacing: livekit cycles through its voices too, and a fixed step would give
+            # the listed phrases the same few voices every time.
+            while random.random() < LISTED_NEGATIVE_SHARE:
+                out.append(next(phrases))
+        return out
+
+    generate_module.generate_adversarial_phrases = mixed
+    try:
+        yield
+    finally:
+        generate_module.generate_adversarial_phrases = original
 
 
 def release_gpu_memory(label: str) -> None:
@@ -458,6 +495,8 @@ class Pipeline:
             "negatives": self.negatives.get(model, []),
             **{k: self.generation[k] for k in _GEN_KEYS if k in self.generation},
         }
+        if settings["negatives"]:
+            settings["listed_negative_share"] = LISTED_NEGATIVE_SHARE
         stage_dir, _, done = self._stage("gen", model, settings)
         key = settings_key(settings)
         if done:
@@ -465,7 +504,10 @@ class Pipeline:
             return stage_dir, key
         print(f"  gen   {model}: running ({stage_dir.name})")
         started = time.time()
-        with _releasing_gpu(f"gen {model}"):
+        with (
+            _releasing_gpu(f"gen {model}"),
+            _listed_negatives_patch(self.lk.generate_module, settings["negatives"]),
+        ):
             self.lk.run_generate(self._config(model, stage_dir))  # livekit resumes partial splits
         self._finish(stage_dir, started)
         return stage_dir, key
@@ -534,20 +576,27 @@ class Pipeline:
         cfg = self._config(model, stage_dir, augmentation=augmentation)
         # Augmentation and feature extraction can each take hours, and the stage's _done marker
         # is only written after both. Record augmentation separately, so a stopped pod or an
-        # interrupted cell doesn't redo it.
+        # interrupted cell doesn't redo it. The same goes for the features: pruning deletes the
+        # WAVs they came from, so they must never be extracted again once it has started.
         augmented_marker = stage_dir / "_augmented.json"
+        features_marker = stage_dir / "_features.json"
         with _releasing_gpu(f"aug {model} [{label}]"):
-            if augmented_marker.exists() or self._augmentation_complete(model_dir, spec["rounds"]):
+            if features_marker.exists():
+                print(f"  aug   {model} [{label}]: features already extracted, cleaning up")
+            elif augmented_marker.exists() or self._augmentation_complete(
+                model_dir, spec["rounds"]
+            ):
                 print(
                     f"  aug   {model} [{label}]: augmentation already complete, extracting features"
                 )
             else:
                 with _augmentation_patch(self.lk.augment_module, spec.get("patch")):
                     self.lk.run_augment(cfg)
-            augmented_marker.write_text(
-                json.dumps({"finished": time.strftime("%Y-%m-%d %H:%M:%S")})
-            )
-            self.lk.run_extraction(cfg)
+            if not features_marker.exists():
+                finished = json.dumps({"finished": time.strftime("%Y-%m-%d %H:%M:%S")})
+                augmented_marker.write_text(finished)
+                self.lk.run_extraction(cfg)
+                features_marker.write_text(finished)
         self._prune_augmented_audio(model_dir)
         self._finish(stage_dir, started)
         return stage_dir, key
@@ -619,17 +668,22 @@ class Pipeline:
             for p in clips[self.keep_augmented_audio :]:
                 p.unlink()
 
-    def _trained_weights(self, model: str, label: str, trial: str) -> Path:
-        """The .pt of the most recent finished training run for (variant label, trial)."""
-        matches = []
+    def _trained_weights(self, model: str, label: str, trial: str, gen_key: str) -> Path:
+        """The .pt of the most recent finished training run for (variant label, trial) that was
+        trained on the current phrases and speech settings (gen_key)."""
+        matches, outdated = [], False
         for done in (self.root / "stages" / "train").glob(f"{model}-*/_done.json"):
             info = json.loads(done.read_text())
             if info.get("variant") == label and info.get("trial") == trial:
-                matches.append((info.get("finished", ""), done.parent / model / f"{model}.pt"))
+                if info.get("gen") == gen_key:  # runs from before "gen" was recorded don't match
+                    matches.append((info.get("finished", ""), done.parent / model / f"{model}.pt"))
+                else:
+                    outdated = True
         if not matches:
             raise RuntimeError(
-                f"no finished training run for {model} [{label}/{trial}] to start from; "
-                f"run pipe.run({label!r}, trial={trial!r}) first"
+                f"no finished training run for {model} [{label}/{trial}] to start from"
+                + (" (only one with different phrases or speech settings)" if outdated else "")
+                + f"; run pipe.run({label!r}, trial={trial!r}) first"
             )
         return max(matches)[1]
 
@@ -658,6 +712,7 @@ class Pipeline:
         aug_dir: Path,
         aug_key: str,
         training: dict,
+        gen_key: str,
         label: str | None = None,
         init_from: tuple[str, str] | None = None,
     ) -> dict:
@@ -665,7 +720,7 @@ class Pipeline:
         settings = {"aug": aug_key, **training}
         init_weights = None
         if init_from:
-            init_weights = self._trained_weights(model, *init_from)
+            init_weights = self._trained_weights(model, *init_from, gen_key)
             settings["init"] = init_weights.parent.parent.name  # that run's stage folder
         stage_dir, model_dir, done = self._stage("train", model, settings)
         if done:
@@ -696,7 +751,7 @@ class Pipeline:
             "onnx": str(exported),
             **{k: v for k, v in metrics.items() if isinstance(v, (int, float))},
         }
-        self._finish(stage_dir, started, result)
+        self._finish(stage_dir, started, {**result, "gen": gen_key})
         self._append_result(result, training)
         return result
 
@@ -769,6 +824,7 @@ class Pipeline:
                     aug_dir,
                     aug_key,
                     training,
+                    gen_key,
                     label=label,
                     init_from=init_from,
                 )

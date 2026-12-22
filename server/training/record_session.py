@@ -5,7 +5,7 @@
     uv run python training/record_session.py neg-very-similar --position far --condition quiet --split test
 
 For each line of the chosen section it shows what to say, beeps, records 4 s, checks the take
-(clipped, too quiet, possibly cut off, silent) and lets you keep it, redo it or play it back.
+(clipped, too quiet, possibly cut off at either end, silent) and lets you keep it, redo it or play it back.
 
 Files use the same naming as the eval and training code expect,
     <kind>[-<similarity>]_<position>_<condition>-<pace>_<mode>_<index>.wav
@@ -122,9 +122,24 @@ def check_take(audio: np.ndarray, sr: int = SR) -> list[str]:
         speech = rms > max(floor * 4, rms.max() * 0.15, 1e-4)
         if not speech.any() or speech.sum() < 5:
             problems.append("no clear speech detected")
-        elif speech[-10:].any():  # speech in the last 0.2 s
-            problems.append("speech runs to the end: phrase may be cut off")
+        else:
+            if speech[:10].any():  # speech in the first 0.2 s
+                problems.append("speech from the very start: first word may be cut off")
+            if speech[-10:].any():  # speech in the last 0.2 s
+                problems.append("speech runs to the end: phrase may be cut off")
     return problems
+
+
+def check_long(audio: np.ndarray, sr: int = SR) -> list[str]:
+    """Signs that the mic wasn't working during a long everyday recording. Quiet minutes are fine."""
+    if not audio.size or float(np.max(np.abs(audio))) < 0.03:
+        return ["almost silent (check the microphone and its permission)"]
+    block = 10 * sr
+    # Even a quiet room has some mic noise; near-exact zeros mean no signal arrived.
+    dead = sum(
+        float(np.max(np.abs(audio[i : i + block]))) < 1e-4 for i in range(0, len(audio), block)
+    )
+    return [f"no signal from the microphone for about {dead * 10} s"] if dead else []
 
 
 # --- audio I/O (sounddevice imported lazily so tests don't need an audio device) ---------------
@@ -211,6 +226,11 @@ def run_long(section: Section, folder: Path, lbl: str, args) -> None:
     audio = record(minutes * 60)
     path = save(audio, folder, lbl, f"everyday speech, {minutes:g} min", section, args)
     print(f"saved {path.name}")
+    problems = check_long(audio)  # after saving: a long take is never thrown away for you
+    for p in problems:
+        print(f"WARNING: {p}")
+    if problems:
+        print("Listen to it. If it's bad, delete the file and its line in manifest.csv.")
 
 
 def run_section(section: Section, args, start: int = 0) -> int | None:

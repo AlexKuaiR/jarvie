@@ -51,7 +51,7 @@ uv run python training/record_session.py name-normal --position desk --condition
 ```
 
 Each section in `recording_prompts.txt` is one label; the recorder beeps, records 4 s per take,
-warns about clipped, quiet or cut-off takes, and logs every take (with its text) in the folder's
+warns about clipped, quiet or cut-off takes (and long takes where the mic went silent), and logs every take (with its text) in the folder's
 `manifest.csv`. `q` stops the whole command and prints how to resume (`--start N`).
 
 Clip names: `<kind>[-<similarity>]_<position>_<condition>-<pace>_<mode>_<index>.wav`, e.g.
@@ -76,8 +76,8 @@ three cached stages, each in its own folder named after a hash of the settings t
 | `train` | train, export to ONNX, evaluate | training settings (a "trial") |
 
 Each stage hard-links the previous stage's outputs and writes `_done.json` when finished;
-augmentation also writes `_augmented.json`, so an interruption during feature extraction doesn't
-redo it. Re-running unchanged settings (in any session, on any GPU) returns cached results.
+augmentation also writes `_augmented.json` and feature extraction `_features.json`, so an
+interruption later in the stage doesn't redo them. Re-running unchanged settings (in any session, on any GPU) returns cached results.
 `tts_batch_size` is excluded from the key (it only changes speed).
 
 ```python
@@ -115,7 +115,8 @@ while their augmentation runs, then restore the originals.
   longer clips, so "jarvie, I need some help" (slow) lost "jarvie". Replaced by "jarvie, help me".
 - `custom_negative_phrases` list the phrases without "jarvie" ("wake up", "help me", ...) and
   sound-alikes; livekit's automatic negatives only swap sounds within single words. Each model also
-  gets the other model's phrases as negatives.
+  gets the other model's phrases as negatives. The listed phrases make up about 25% of the synthetic
+  negatives (`LISTED_NEGATIVE_SHARE`); livekit alone would say each about once in 20,000 clips.
 - `length_scales` widened to 0.65-1.2 for fast/slow speech; `model_size: medium` for now (`small`
   for the Pi); `n_samples` 20,000, `steps` 80,000, `max_negative_weight` 3000,
   `target_fp_per_hour` 0.1.
@@ -142,13 +143,17 @@ near-misses ("jacky wake up") still fire. So real recordings are added to traini
   copies (x0.88-1.12) so one voice stands in for several. The other model's phrases count as negatives.
   Aim for real data at ~20-30% of each class; more distinct recordings beat more copies.
 - **Warm start** (M4): livekit's `WakeWordTrainer` builds the model, B's weights are loaded into it, then
-  its normal 3-phase schedule runs at the low learning rate. Model settings must match B's.
+  its normal 3-phase schedule runs at the low learning rate. Model settings must match B's, and B must
+  have been trained on the current phrases (M4 refuses to start from an older B).
 - **Choosing**: `jarvie/eval/compare_models.ipynb` has a *personal* table (your held-out recordings) and a
   *general* table (other people's held-out recordings, each speaker weighted equally). The personal model
   is the best on the first; the deployment model must beat M1 on the second. It refuses to score any test
   clip that is also in `~/jarvie-data/real/`.
 
 ## Running on RunPod
+
+livekit-wakeword is pinned to **0.3.0**, on the pod and the Mac: 2.x is a rewrite without the training
+code this pipeline uses.
 
 - **Pod:** a 100 GB network volume (mounted at `/workspace`), an A40 (any NVIDIA GPU with 24 GB+
   works; on 16 GB set `tts_batch_size=25`), the newest official RunPod PyTorch template (PyTorch
