@@ -44,6 +44,78 @@ def test_trim_negative_is_centred():
     assert (s + e) / 2 == pytest.approx(rd.CLIP_SECONDS / 2, abs=0.05)
 
 
+def voice(start, end, level=0.2, f0=130, seconds=4.0):
+    """Speech-like: harmonics with a 5 Hz syllable rhythm, plus faint mic noise."""
+    t = np.arange(int(seconds * SR)) / SR
+    tone = sum(np.sin(2 * np.pi * f0 * h * t) / h for h in range(1, 12))
+    rhythm = 0.6 + 0.4 * np.sin(2 * np.pi * 5 * (t - start))
+    noise = np.random.default_rng(0).normal(0, 0.0005, t.size)
+    return (noise + level * tone * rhythm * ((t >= start) & (t < end))).astype("float32")
+
+
+def drums(level):
+    """A beat every 0.5 s through the whole take, decaying over ~0.1 s."""
+    t = np.arange(4 * SR) / SR
+    return (level * np.sin(2 * np.pi * 180 * t) * np.exp(-(t % 0.5) / 0.1)).astype("float32")
+
+
+def tap(at, level=0.9):
+    out = np.zeros(4 * SR, dtype="float32")
+    n = int(0.02 * SR)
+    out[int(at * SR) : int(at * SR) + n] = level * np.random.default_rng(1).uniform(-1, 1, n)
+    return out
+
+
+def hum(level):
+    t = np.arange(4 * SR) / SR
+    return (level * (np.sin(2 * np.pi * 120 * t) + np.sin(2 * np.pi * 240 * t))).astype("float32")
+
+
+@pytest.mark.parametrize(
+    "background",
+    [drums(0.1), tap(2.4), tap(0.4), hum(0.15)],
+    ids=["music", "tap-after", "tap-before", "steady-hum"],
+)
+def test_trims_to_the_phrase_not_the_background(background, monkeypatch):
+    start, end = 0.9, 1.9
+    cuts = []
+    window = rd._window
+    monkeypatch.setattr(rd, "_window", lambda a, s, n: cuts.append(s / SR) or window(a, s, n))
+    take = voice(start, end) + background
+    assert rd.trim_positive(take, random.Random(0)) is not None
+    assert rd.trim_negative(take) is not None
+    jitter = random.Random(0).uniform(0, rd.END_JITTER)
+    assert cuts[0] + rd.CLIP_SECONDS - jitter == pytest.approx(end, abs=0.08)
+    assert cuts[1] + rd.CLIP_SECONDS / 2 == pytest.approx((start + end) / 2, abs=0.08)
+
+
+@pytest.mark.parametrize("pause", [0.0, 0.7])
+def test_quiet_takes_keep_their_bounds(pause):
+    take = voice(0.8, 1.3) + voice(1.3 + pause, 1.9 + pause, level=0.1)
+    start, end, clear = rd.phrase_bounds(take)
+    assert clear
+    assert (start, end) == pytest.approx(rd.speech_bounds(take), abs=0.041)
+
+
+def test_a_phrase_lost_in_the_background_is_skipped_and_named(tmp_path, capsys):
+    tv = [(0.0, 0.6), (2.0, 2.9), (3.2, 3.8)]  # as loud as the phrase at 0.9-1.6
+    lost = voice(0.9, 1.6) + sum(voice(a, b, f0=170) for a, b in tv)
+    files = {
+        "pos_a_quiet-normal_wake_000.wav": lost,
+        "pos_a_quiet-normal_wake_001.wav": voice(1, 2),
+    }
+    folder = tmp_path / "up/me/wake"
+    folder.mkdir(parents=True)
+    for name, audio in files.items():
+        sf.write(folder / name, audio, SR)
+    clips = rd.collect(tmp_path / "up")
+    end, skipped = rd.write_copies(clips, "pos", tmp_path / "out", 3, False, "s")
+    assert (end - rd.REAL_INDEX_START, skipped) == (3, 1)
+    printed = capsys.readouterr().out
+    assert "me/wake/pos_a_quiet-normal_wake_000.wav" in printed and "_001.wav" not in printed
+    assert rd.trim_negative(lost) is not None  # as a negative, any part of it is right
+
+
 def test_chunk_long_skips_silence():
     speech = phrase_clip(seconds=10, start=2, end=8)
     chunks = rd.chunk_long(speech)

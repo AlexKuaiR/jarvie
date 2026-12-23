@@ -29,6 +29,11 @@ from pathlib import Path
 
 import numpy as np
 
+try:  # imported as training.record_session (tests) or run as a script
+    from . import real_data
+except ImportError:
+    import real_data  # type: ignore[no-redef]
+
 SR = 16000
 TAKE_SECONDS = 4.0  # 3 s cut off phrases that started late
 PROMPTS_FILE = Path(__file__).with_name("recording_prompts.txt")
@@ -113,20 +118,16 @@ def check_take(audio: np.ndarray, sr: int = SR) -> list[str]:
         problems.append("clipped (too loud or too close to the mic)")
     if peak < 0.03:
         problems.append("very quiet (speak up or move closer)")
-    frame = int(0.02 * sr)
-    rms = np.array(
-        [np.sqrt(np.mean(audio[i : i + frame] ** 2)) for i in range(0, len(audio) - frame, frame)]
-    )
-    if rms.size:
-        floor = np.percentile(rms, 10)
-        speech = rms > max(floor * 4, rms.max() * 0.15, 1e-4)
-        if not speech.any() or speech.sum() < 5:
-            problems.append("no clear speech detected")
-        else:
-            if speech[:10].any():  # speech in the first 0.2 s
-                problems.append("speech from the very start: first word may be cut off")
-            if speech[-10:].any():  # speech in the last 0.2 s
-                problems.append("speech runs to the end: phrase may be cut off")
+    bounds = real_data.phrase_bounds(audio, sr)  # what training will cut out of this take
+    if bounds and not bounds[2]:
+        problems.append("background about as loud as you: training skips positives like this")
+    elif bounds is None or bounds[1] - bounds[0] < 0.1:
+        problems.append("no clear speech detected")
+    else:
+        if bounds[0] < 0.2:
+            problems.append("speech from the very start: first word may be cut off")
+        if bounds[1] > len(audio) / sr - 0.2:
+            problems.append("speech runs to the end: phrase may be cut off")
     return problems
 
 

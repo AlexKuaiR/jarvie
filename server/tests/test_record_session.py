@@ -95,7 +95,17 @@ def test_check_take_warns_when_the_start_is_missing():
     late = noise + 0.3 * np.sin(2 * np.pi * 200 * t) * (t < 1.0)  # already talking at 0 s
     assert any("first word" in p for p in rs.check_take(late.astype("float32")))
     both = noise + 0.3 * np.sin(2 * np.pi * 200 * t) * ((t < 1.0) | (t > 3.0))
-    assert len(rs.check_take(both.astype("float32"))) == 2  # both ends reported
+    assert rs.check_take(both.astype("float32"))  # two separate sounds: not one clear phrase
+
+
+def test_check_take_with_background_sound():
+    t = np.arange(int(4 * rs.SR)) / rs.SR
+    noise = np.random.default_rng(0).normal(0, 0.002, t.size)
+    speech = noise + 0.3 * np.sin(2 * np.pi * 200 * t) * ((t > 0.8) & (t < 2.0))
+    beat = np.sin(2 * np.pi * 180 * t) * np.exp(-(t % 0.5) / 0.1)
+    assert rs.check_take((speech + 0.08 * beat).astype("float32")) == []  # quiet music is fine
+    loud = rs.check_take((speech * 0.5 + 0.3 * beat).astype("float32"))
+    assert any("background" in p for p in loud)
 
 
 def test_long_take_is_saved_and_warns_if_the_mic_was_dead(monkeypatch, capsys):

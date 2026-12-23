@@ -164,6 +164,49 @@ def speech_bounds(audio: np.ndarray, sr: int = SR) -> tuple[float, float] | None
     return active[0] * frame / sr, (active[-1] + 1) * frame / sr
 
 
+def phrase_bounds(audio: np.ndarray, sr: int = SR) -> tuple[float, float, bool] | None:
+    """(start, end, clear) of the one phrase in a take, in seconds, ignoring background sound.
+
+    clear is False when the background is too close in level to be sure this is the phrase.
+    """
+    frame = int(0.02 * sr)
+    n = len(audio) // frame
+    if n == 0:
+        return None
+    frames = audio[: n * frame].reshape(n, frame)
+    rms = np.sqrt(np.mean(frames**2, axis=1))
+    # Steady sound (hum, fan) sits at the same level in a frequency bin all take long: remove it.
+    power = np.abs(np.fft.rfft(frames * np.hanning(frame), axis=1)) ** 2
+    excess = np.maximum(power - 6 * np.percentile(power, 25, axis=0), 0)
+    level = rms * np.sqrt(excess.sum(axis=1) / np.maximum(power.sum(axis=1), 1e-20))
+    # A 100 ms median, so a tap can't set the peak or the background level.
+    smooth = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(level, 2, "edge"), 5), 1)
+    peak = smooth.max()
+    # What's left outside the loudest 2.4 s (room for a slowed-down phrase) is background.
+    width = min(int(2.4 * sr) // frame, n)
+    energy = np.concatenate([[0], np.cumsum(smooth**2)])
+    lo = int(np.argmax(energy[width:] - energy[: n - width + 1]))
+    outside = np.concatenate([smooth[:lo], smooth[lo + width :]])
+    background = np.percentile(outside, 90) if len(outside) else 0.0
+
+    threshold = max(peak * 0.15, background * 1.5, 1e-4)
+    noisy = max(background * 1.5, np.percentile(rms, 10) * 4) > peak * 0.15
+    # The run of frames with the best total: +1 when active, a small cost when not. It bridges the
+    # pauses inside a phrase but not the gap to a tap or a drum beat. Quiet rooms bridge further.
+    total = np.cumsum(np.where(level > threshold, 1.0, -0.25 if noisy else -0.1))
+    before = np.minimum.accumulate(np.concatenate([[0], total[:-1]]))
+    last = int(np.argmax(total - before))
+    if total[last] <= before[last]:  # nothing stands out: only noise, or background as loud
+        loud = speech_bounds(audio, sr)
+        return (*loud, False) if loud else None
+    first = int(np.flatnonzero(np.concatenate([[0], total[:last]]) == before[last])[-1])
+    start, end = first * frame / sr, (last + 1) * frame / sr
+    clear = not noisy or bool(background <= peak * 0.45 and 0.2 <= end - start <= 2.8)
+    if not clear and speech_bounds(audio, sr) is None:
+        return None  # only noise
+    return start, end, clear
+
+
 def _window(audio: np.ndarray, start: int, length: int) -> np.ndarray:
     """audio[start:start+length], zero-padded where the window runs past either end."""
     out = np.zeros(length, dtype=np.float32)
@@ -174,9 +217,10 @@ def _window(audio: np.ndarray, start: int, length: int) -> np.ndarray:
 
 
 def trim_positive(audio: np.ndarray, rng: random.Random, sr: int = SR) -> np.ndarray | None:
-    """2.0 s ending 0-200 ms after the phrase ends, like livekit's synthetic positives."""
-    bounds = speech_bounds(audio, sr)
-    if bounds is None:
+    """2.0 s ending 0-200 ms after the phrase ends, like livekit's synthetic positives. None if the
+    phrase can't be told from the background: a clip of music labelled as the phrase is worse."""
+    bounds = phrase_bounds(audio, sr)
+    if bounds is None or not bounds[2]:
         return None
     end = int((bounds[1] + rng.uniform(0, END_JITTER)) * sr)
     length = int(CLIP_SECONDS * sr)
@@ -184,8 +228,8 @@ def trim_positive(audio: np.ndarray, rng: random.Random, sr: int = SR) -> np.nda
 
 
 def trim_negative(audio: np.ndarray, sr: int = SR) -> np.ndarray | None:
-    """2.0 s centred on the speech."""
-    bounds = speech_bounds(audio, sr)
+    """2.0 s centred on the speech (a best guess is fine: the background is a negative too)."""
+    bounds = phrase_bounds(audio, sr)
     if bounds is None:
         return None
     centre = int((bounds[0] + bounds[1]) / 2 * sr)
@@ -226,12 +270,12 @@ def write_copies(
 
     role is "pos" or "neg" (how this model should treat these recordings). Long recordings are
     cut into many clips and written once each (they're already many examples). Returns
-    (next free index, number of recordings with no detectable speech).
+    (next free index, number of recordings skipped); the skipped files are printed.
     """
     import soundfile as sf
 
     dest.mkdir(parents=True, exist_ok=True)
-    index, silent = start_index, 0
+    index, skipped = start_index, []
     for clip in clips:
         rng = random.Random(f"{seed}:{clip.path.name}:{clip.speaker}")
         audio = load(clip.path)
@@ -244,8 +288,14 @@ def write_copies(
             source = speaker_perturb(audio, rng) if speaker_aug and copy > 0 else audio
             out = trim_positive(source, rng) if role == "pos" else trim_negative(source)
             if out is None:
-                silent += 1
-                break
+                if copy == 0:
+                    skipped.append(clip)
+                    break
+                continue  # a borderline take: only this speed-perturbed copy was unclear
             sf.write(str(dest / f"clip_{index:06d}.wav"), out, SR)
             index += 1
-    return index, silent
+    if skipped:
+        print(f"  skipped {len(skipped)} {role} recordings (no speech, or background as loud):")
+        for clip in skipped:
+            print(f"    {clip.speaker}/{clip.mode}/{clip.path.name}")
+    return index, len(skipped)

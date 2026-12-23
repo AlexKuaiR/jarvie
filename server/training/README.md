@@ -140,8 +140,9 @@ near-misses ("jacky wake up") still fire. So real recordings are added to traini
 - **Into training** (`real_data.py`): each recording is trimmed to 2.0 s (positives end 0-200 ms after the
   phrase, negatives centred, long everyday speech cut into many clips), written `real_repeat` times
   (default 20) as `clip_9NNNNN.wav`, and augmented with the synthetic clips. `speaker_aug` speed-perturbs
-  copies (x0.88-1.12) so one voice stands in for several. The other model's phrases count as negatives.
-  Aim for real data at ~20-30% of each class; more distinct recordings beat more copies.
+  copies (x0.88-1.12) so one voice stands in for several. Positives whose phrase can't be told from the
+  background (TV as loud as you) are skipped and listed by file name. The other model's phrases count as
+  negatives. Aim for real data at ~20-30% of each class; more distinct recordings beat more copies.
 - **Warm start** (M4): livekit's `WakeWordTrainer` builds the model, B's weights are loaded into it, then
   its normal 3-phase schedule runs at the low learning rate. Model settings must match B's, and B must
   have been trained on the current phrases (M4 refuses to start from an older B).
