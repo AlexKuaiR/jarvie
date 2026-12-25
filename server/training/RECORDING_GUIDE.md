@@ -169,9 +169,12 @@ Two rounds:
   set exists.
 - **M2-M4, later**: wait until sessions 4-6, 12, 12b, 13 and 13b are recorded, then do steps 1-5, 7 and 8.
 
-1. Start a pod with the **same network volume**, open JupyterLab.
-2. Upload into `/workspace/wakeword/` (notebook tab closed): `wakeword_pipeline.py`, `real_data.py`,
-   `monitor.py`, `train_wakeword_runpod.ipynb` (all from `server/training/`).
+1. Start a pod with the **same network volume**, open a terminal on it (JupyterLab, SSH or VS Code).
+2. Get the code: `cd /workspace && git clone https://github.com/AlexKuaiR/jarvie.git` the first time,
+   `cd /workspace/jarvie && git pull` after that.
+
+   **Without the notebook:** `bash /workspace/jarvie/server/training/run_training.sh M1` replaces steps 4-7
+   (use M2, M3 or M4 after step 3). Otherwise open the notebook from that folder and continue.
 3. M2-M4 only: upload the recordings. On the Mac `runpodctl send ~/jarvie-data/real/v1`; in a pod terminal
    `mkdir -p /workspace/wakeword/real/uploads && cd /workspace/wakeword/real/uploads && runpodctl receive <code>`.
 4. Notebook: restart the kernel; cells 1-3; **the stage-2 cell** (adds `jarvie_name`); cell 4.
@@ -181,7 +184,7 @@ Two rounds:
    next run regenerates wake and sleep (sleep's negatives include the wake phrases), plus
    `jarvie_name` once. Runs after that reuse it.
 7. Section 7b: M2 `pipe.run("B", real="v1")`, M3 `pipe.run("B", real="v1", synthetic=False)`,
-   M4 (the fine-tune cell). Monitor with `watch -n 60 python /workspace/wakeword/monitor.py`.
+   M4 (the fine-tune cell). Monitor with `watch -n 60 python /workspace/jarvie/server/training/monitor.py`.
    **No sleep recordings** (the sessions above don't make any): M3 trains on your recordings only,
    so run it as `pipe.run("B", real="v1", synthetic=False, models=["jarvie_wake", "jarvie_name"])`;
    `jarvie_sleep` would have no positives at all. M2 and M4 can keep `jarvie_sleep` (synthetic sleep

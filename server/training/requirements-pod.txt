@@ -1,0 +1,11 @@
+# Packages for training on the RunPod pod (not the bot, not the Mac). Installed into the pod
+# template's own Python by run_training.sh and by the notebook's install cell.
+#   [train]: torch, librosa, scipy, audiomentations, webrtcvad, nltk, pronouncing, cmudict, ... (imported mid-run)
+#   [eval]:  matplotlib, imported only by the evaluation step
+#   onnx, onnxscript: needed by the export step, but not in livekit's extras
+# Keep livekit-wakeword at 0.3.0: 2.x is a rewrite without the training code this pipeline uses.
+livekit-wakeword[train,eval]==0.3.0
+setuptools<81
+onnx
+onnxscript
+pandas

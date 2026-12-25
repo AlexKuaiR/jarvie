@@ -16,6 +16,8 @@ planned local wake-word daemon / Raspberry Pi edge detector, and possibly the st
 |---|---|
 | `server/training/wakeword_pipeline.py` | Cached, resumable training pipeline around livekit-wakeword |
 | `server/training/train_wakeword_runpod.ipynb` | The notebook to run on RunPod; all settings in cell 3 |
+| `server/training/run_training.sh`, `train.py` | The same training as one terminal command, using the notebook's settings; keeps going when you disconnect |
+| `server/training/requirements-pod.txt` | Packages the pod needs, for both the notebook and the script |
 | `server/training/monitor.py` | Terminal progress view of every stage, independent of the notebook |
 | `server/training/real_data.py` | Trims your recordings to the 2 s training format and writes oversampled copies |
 | `server/training/RECORDING_GUIDE.md` | **Start here for recording**: sessions, test days, other people, training, choosing models |
@@ -158,11 +160,20 @@ code this pipeline uses.
 
 - **Pod:** a 100 GB network volume (mounted at `/workspace`), an A40 (any NVIDIA GPU with 24 GB+
   works; on 16 GB set `tts_batch_size=25`), the newest official RunPod PyTorch template (PyTorch
-  >= 2.5, Python >= 3.11). Upload the notebook, `wakeword_pipeline.py`, `real_data.py` and `monitor.py` to
+  >= 2.5, Python >= 3.11). Clone the repo onto the volume, so nothing is uploaded by hand:
+  `cd /workspace && git clone https://github.com/AlexKuaiR/jarvie.git`. Data and models still go to
   `/workspace/wakeword/`.
-- **Each session:** cell 1 (install) only after the pod was stopped; cell 2 (preflight) first after
+- **One command:** `cd /workspace/jarvie && git pull && bash server/training/run_training.sh M1` (or M2-M4;
+  add `--models jarvie_wake jarvie_name` to leave out the sleep model). It installs the packages, runs the
+  preflight and smoke test, then trains. Ctrl+B then D leaves it running; the same command returns to it.
+  Logs are in `/workspace/wakeword/logs/`. Don't run a notebook training cell at the same time.
+- **No venv on the pod:** don't run `uv sync` there; it builds the bot's environment. Training uses the
+  template's Python, which already has PyTorch for the GPU.
+- **From VS Code or Cursor:** expose TCP port 22 on the pod and connect Remote-SSH to its "SSH over exposed
+  TCP" address. For the notebook, pick the kernel whose path matches `which python`.
+- **Each session, with the notebook:** cell 1 (install) only after the pod was stopped; cell 2 (preflight) first after
   every kernel restart; cell 3 (settings); cell 4 (data, cached); then the variant cells.
-- **Progress without the notebook:** `watch -n 60 python /workspace/wakeword/monitor.py`.
+- **Progress without the notebook:** `watch -n 60 python /workspace/jarvie/server/training/monitor.py`.
 - **Billing:** GPU time and the volume's storage (~$7/month for 100 GB, charged even with no pod
   running) come out of prepaid credit. At $0 the pod stops and the volume can eventually be deleted;
   keep a buffer or enable Auto-Pay. Back up `models/`, `results.csv` and `noise/uploads/` before
@@ -177,7 +188,7 @@ code this pipeline uses.
 | Same error on the A40 (48 GB), in jarvie_sleep's synthesis right after jarvie_wake's training (42.6 GB still allocated) | The previous stage's objects still held GPU memory in the same process | `release_gpu_memory()` runs `gc.collect()` + `torch.cuda.empty_cache()` after every stage and prints GB before -> after; `tts_batch_size=32`. If memory stays high, run stages in subprocesses |
 | Feature extraction ~1 clip/s, augmentation ~8 clips/s, GPU 0% | `os.cpu_count()` reports the host's 128 cores; the pod has a ~12-CPU quota; 128 threads oversubscribed it | `available_cpus()` reads the cgroup quota; `limit_threads()` caps numpy/torch/OpenMP; onnxruntime uses <= 8 threads. Benchmark (12-core Mac, livekit's feature models): 3.4 clips/s at 128 threads vs 71 at 8 |
 | Notebook shows no output, cell `[*]` | Browser reconnected (refresh, back button, Wi-Fi); output isn't replayed | The run continues on the pod; check with `monitor.py` |
-| Code changes have no effect | Kernel still holds the old module | Restart the kernel after uploading code |
+| Code changes have no effect | Kernel still holds the old module | Restart the kernel after `git pull` |
 | Uploaded notebook reverted | An open notebook autosaves over the uploaded file | Close the notebook before uploading; on "changed on disk", choose Revert |
 
 ## Evaluation (`jarvie/eval/`)

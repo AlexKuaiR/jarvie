@@ -1,8 +1,8 @@
 """Progress of every training-pipeline stage, read from the files on the volume.
 
 Run on the pod, in a terminal:
-    python /workspace/wakeword/monitor.py               # print once
-    watch -n 60 python /workspace/wakeword/monitor.py   # refresh every minute (Ctrl+C to leave)
+    python /workspace/jarvie/server/training/monitor.py               # print once
+    watch -n 60 python /workspace/jarvie/server/training/monitor.py   # refresh every minute (Ctrl+C to leave)
 
 It only reads files, so it's safe to run while training and doesn't depend on the notebook's
 browser connection.
