@@ -35,6 +35,7 @@ def fake_livekit(calls: Counter, seen: dict) -> SimpleNamespace:
 
     def run_generate(cfg):
         calls["generate", cfg.model_name] += 1
+        seen["generate_augmentation", cfg.model_name] = getattr(cfg, "augmentation", None)
         seen["negatives", cfg.model_name] = generate_module.generate_adversarial_phrases()
         for split in wp.SPLITS:
             d = cfg.model_output_dir / split
@@ -245,6 +246,15 @@ def test_adding_room_noise_reruns_c_augmentation(setup):
     pipe.run("C", models=["jarvie_wake"])
     assert calls["augment", "jarvie_wake"] == 2  # new recording: augmentation reruns
     assert calls["generate", "jarvie_wake"] == 1  # speech synthesis still reused
+
+
+def test_generate_gets_the_full_noise_path(setup):
+    # livekit's default is relative to the current folder, and it only logs when that is missing.
+    make, _, seen, root = setup
+    make().generate("jarvie_wake")
+    assert seen["generate_augmentation", "jarvie_wake"] == {
+        "background_paths": [str(root / "data/backgrounds")]
+    }
 
 
 def test_shared_data_dir(setup):

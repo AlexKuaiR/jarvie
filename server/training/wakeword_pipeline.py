@@ -503,12 +503,16 @@ class Pipeline:
             print(f"  gen   {model}: cached ({stage_dir.name})")
             return stage_dir, key
         print(f"  gen   {model}: running ({stage_dir.name})")
+        # livekit cuts its noise-only clips here, and silently skips them if the folder is missing.
+        cfg = self._config(
+            model, stage_dir, augmentation={"background_paths": self._background_dirs(["musan"])}
+        )
         started = time.time()
         with (
             _releasing_gpu(f"gen {model}"),
             _listed_negatives_patch(self.lk.generate_module, settings["negatives"]),
         ):
-            self.lk.run_generate(self._config(model, stage_dir))  # livekit resumes partial splits
+            self.lk.run_generate(cfg)  # livekit resumes partial splits
         self._finish(stage_dir, started)
         return stage_dir, key
 
