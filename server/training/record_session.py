@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ctypes
 import random
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -143,6 +145,39 @@ def check_long(audio: np.ndarray, sr: int = SR) -> list[str]:
     return [f"no signal from the microphone for about {dead * 10} s"] if dead else []
 
 
+MIC_MODES = {0: "Standard", 1: "Wide Spectrum", 2: "Voice Isolation"}  # AVCaptureMicrophoneMode
+
+
+def mic_mode() -> str | None:
+    """The Mic Mode chosen in Control Center for the app running this script (macOS keeps one per
+    app, so it has to be asked from this process). None if it can't be read."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        ctypes.CDLL("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
+        objc = ctypes.CDLL("/usr/lib/libobjc.dylib")
+        objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+        device = objc.objc_getClass(b"AVCaptureDevice")
+        selector = objc.sel_registerName(b"preferredMicrophoneMode")
+        pointers = [ctypes.c_void_p, ctypes.c_void_p]
+        responds = ctypes.CFUNCTYPE(ctypes.c_bool, *pointers, ctypes.c_void_p)(
+            ("objc_msgSend", objc)
+        )
+        if not responds(device, objc.sel_registerName(b"respondsToSelector:"), selector):
+            return None  # before macOS 12
+        read = ctypes.CFUNCTYPE(ctypes.c_long, *pointers)(("objc_msgSend", objc))
+        return MIC_MODES.get(read(device, selector))
+    except (OSError, AttributeError):
+        return None
+
+
+def check_mic_mode() -> list[str]:
+    mode = mic_mode()
+    if mode in (None, "Standard"):
+        return []
+    return [f"Mic Mode is {mode}, which alters the sound: set it to Standard in Control Center"]
+
+
 # --- audio I/O (sounddevice imported lazily so tests don't need an audio device) ---------------
 
 
@@ -227,7 +262,9 @@ def run_long(section: Section, folder: Path, lbl: str, args) -> None:
     audio = record(minutes * 60)
     path = save(audio, folder, lbl, f"everyday speech, {minutes:g} min", section, args)
     print(f"saved {path.name}")
-    problems = check_long(audio)  # after saving: a long take is never thrown away for you
+    problems = (
+        check_long(audio) + check_mic_mode()
+    )  # after saving: a long take is never thrown away for you
     for p in problems:
         print(f"WARNING: {p}")
     if problems:
@@ -243,6 +280,9 @@ def run_section(section: Section, args, start: int = 0) -> int | None:
     print(
         f"speaker: {args.speaker}, position: {args.position}, condition: {args.condition}, split: {args.split}"
     )
+    print(f"mic mode: {mic_mode() or 'unknown, check Control Center -> Mic Mode on a Mac'}")
+    for p in check_mic_mode():
+        print(f"WARNING: {p}")
     if section.minutes is not None:
         run_long(section, folder, lbl, args)
         return None
@@ -266,7 +306,7 @@ def run_section(section: Section, args, start: int = 0) -> int | None:
             beep()
             print("  recording...", flush=True)
             audio = record(TAKE_SECONDS)
-            problems = check_take(audio)
+            problems = check_take(audio) + check_mic_mode()
             print(
                 "  " + ("; ".join(f"WARNING: {p}" for p in problems) if problems else "looks fine")
             )

@@ -23,6 +23,8 @@ cd ~/pipecat-quickstart/server    # run the recording commands from here
 uv run python training/record_session.py --list     # every section and how many lines it has
 ```
 - macOS: Control Center -> Mic Mode -> **Standard** (Voice Isolation strips background noise).
+  Set it for the terminal app you record in, while it's recording: macOS keeps one mode per app. The
+  recorder prints the mode at the start of each section and warns after a take if it isn't Standard.
 - Use the microphone the detector will use, if you can. If that will be another one (e.g. on a Raspberry
   Pi), record at least part of the test set with it (section 3).
 - In another terminal tab: `caffeinate -d` (keeps the Mac awake).
@@ -32,7 +34,7 @@ uv run python training/record_session.py --list     # every section and how many
 ```
 [4/16]  say:  hey jarvie
   Enter = record, s = skip, q = quit:        <- Enter, wait for the beep, speak (4 s)
-  looks fine                                 <- or WARNING: clipped / very quiet / cut off at start or end / no clear speech / background too loud
+  looks fine                                 <- or WARNING: wrong Mic Mode / clipped / very quiet / cut off at start or end / no clear speech / background too loud
   Enter = keep, r = redo, p = play back, s = discard and skip:
 ```
 Only text outside (parentheses) is said; the parentheses say *how*. For `name-*` say **only the name**,

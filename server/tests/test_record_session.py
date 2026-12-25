@@ -9,6 +9,12 @@ from training import record_session as rs
 PROMPTS = Path(rs.__file__).with_name("recording_prompts.txt")
 
 
+@pytest.fixture(autouse=True)
+def standard_mic_mode(monkeypatch):
+    """Tests must not depend on this Mac's Control Center setting."""
+    monkeypatch.setattr(rs, "mic_mode", lambda: "Standard")
+
+
 def test_real_prompt_file_parses():
     sections = rs.parse_prompts(PROMPTS.read_text())
     assert {
@@ -287,3 +293,19 @@ def wakeword_recorded(folder):
     from jarvie.eval import wakeword
 
     return wakeword.recorded_files(folder)
+
+
+@pytest.mark.parametrize(
+    "mode, warns", [("Voice Isolation", True), ("Standard", False), (None, False)]
+)
+def test_warns_before_and_after_a_take_unless_mic_mode_is_standard(
+    monkeypatch, capsys, mode, warns
+):
+    saved = fake_session(monkeypatch, ["", ""])
+    monkeypatch.setattr(rs, "mic_mode", lambda: mode)
+    section = rs.Section(name="a", kind="pos", pace="normal", mode="wake", lines=["jarvie"])
+    rs.run_section(section, session_args())
+    before, after = capsys.readouterr().out.split("recording...")
+    for output in (before, after):
+        assert ("WARNING: Mic Mode is" in output) == warns
+    assert len(saved) == 1  # it warns; keeping the take is still your choice
