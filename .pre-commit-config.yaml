@@ -43,6 +43,7 @@ repos:
       - id: check-case-conflict
         stages: [pre-commit]
       - id: check-added-large-files
+        exclude: ^server/models/.*\.onnx$
         stages: [pre-commit]
       - id: check-yaml
         stages: [pre-commit]
