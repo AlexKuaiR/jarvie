@@ -49,7 +49,10 @@ uvx --from "livekit-wakeword[listener]==2.2.0" livekit-wakeword listen ~/livekit
 - Record: start and end time, what was playing, times the phrase was said, times it was caught, false
   detections and what was said just before each one.
 
-This is a small sample. Without the running time and the number of misses, it gives neither a catch rate
+**Two-listener run (stage 0, step 1):** the user started both listeners, at 0.5 and 0.7, on 2026-12-26 at
+23:14 EST. End time and detections: not recorded yet.
+
+The first run above is a small sample. Without the running time and the number of misses, it gives neither a catch rate
 nor a false-alarm rate.
 
 ## Evidence so far
