@@ -42,7 +42,7 @@ and M1 scoring already works. It is temporary: after stage 1, `compare.py` does 
 
 ```shell
 cd ~/pipecat-quickstart/server
-uv run python ~/livekit-trial/score_testset.py ~/livekit-trial/jarvie_wake_up.onnx --threshold 0.5
+uv run python ~/livekit-trial/score_testset.py ~/livekit-trial/jarvie_wake_up.onnx --threshold 0.6
 ```
 
 **What changes from `score_v2.py`:**

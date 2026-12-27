@@ -50,7 +50,19 @@ uvx --from "livekit-wakeword[listener]==2.2.0" livekit-wakeword listen ~/livekit
   detections and what was said just before each one.
 
 **Two-listener run (stage 0, step 1):** the user started both listeners, at 0.5 and 0.7, on 2026-12-26 at
-23:14 EST. End time and detections: not recorded yet.
+23:14 EST and ran them for about 3 hours. Results are the user's description, not a log:
+
+| Threshold | "Jarvie, wake up" | False detections |
+|---|---|---|
+| 0.5 | Almost always caught, including later when speaking quietly | "A couple" (about 0.7 per hour if 2) |
+| 0.7 | Caught at about normal volume; inconsistent when quieter or whispered | None |
+
+This meets the plan's limit of 1 false detection per hour at 0.5, but narrowly for so short a run. The user
+was gaming and thinks they told other players to "wake up", which may have caused the false detections. Exact
+counts were not recorded.
+
+**Threshold for the test set: 0.6**, chosen by the user on 2026-12-27, before any scoring. It was not run live, so
+its false detections per hour and its recall on quiet speech are unknown. Don't change it after seeing the scores.
 
 The first run above is a small sample. Without the running time and the number of misses, it gives neither a catch rate
 nor a false-alarm rate.
@@ -81,7 +93,7 @@ The last four rows use each model's own threshold.
 
 | Not verified | Why it matters |
 |---|---|
-| False alarms per hour | The 14/289 comes from test clips, not a normal day |
+| False alarms per hour | Only one 3-hour run, with about 2 at 0.5; exact count not recorded |
 | A fresh test set | These takes came from the training recording sessions |
 | Training 2.x on the user's own recordings | No option for it was seen in the 2.2.0 guide or commands |
 | How 2.x places clips in its window | 0.3.0's placement was linked to M2-M4 false fires |
@@ -109,7 +121,7 @@ caffeinate -i livekit-wakeword train --wakeword "jarvie wake up" --type standard
 
 ## Work remaining
 
-1. **User:** finish the live run. Check: a false-alarm count over a known number of hours.
+1. Done: the live run, and the threshold (0.6). Score the test set with `--threshold 0.6`.
 2. **User:** record a new test set on a day with no training takes: about 40 "jarvie, wake up" takes, half
    of them quiet or whispered at the desk, plus near misses such as "Jarvis, wake up" and "Harvey, wake up".
    Check: version 2 still clearly beats M1 at the 5% limit.
