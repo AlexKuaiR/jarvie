@@ -49,8 +49,9 @@ Set `AI_DEV_SETUP` to the absolute path of that checkout. The script uses the
 and Codex. Restart open sessions after registration. Codex loads its local
 registration when it trusts this checkout.
 
-Serena serves a read-only source snapshot with networking disabled. Restart its
-session to pick up file changes. Claude Code and Codex keep separate Serena memories.
+Serena serves a read-only source snapshot with networking disabled. The snapshot is
+refreshed before every tool call, so file changes are visible without a restart.
+Claude Code and Codex keep separate Serena memories.
 The launcher excludes environment files and agent configuration from the snapshot.
 
 ## Docker smoke test
