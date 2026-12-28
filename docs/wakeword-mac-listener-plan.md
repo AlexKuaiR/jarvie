@@ -67,7 +67,7 @@ lets us close it without touching your normal tabs, and allows the flag that let
 | `server/jarvie/listener.py` | Microphone, model, transcript check, and running one conversation |
 | `server/jarvie/one_session.py` | Makes `bot.py` exit after one conversation, or after 60 seconds if no page connects. Only when the listener started it. |
 | `server/jarvie/wake_phrases.py` | Transcript matching and the Deepgram call, moved from `eval/gating.py`, plus the sleep phrases |
-| `server/jarvie/wake.py`, `server/bot.py` | "Jarvie, go to sleep" (or "sleep now") says goodbye and ends the session |
+| `server/jarvie/wake.py`, `server/bot.py` | "Jarvie, go to sleep" (or "sleep now", "that's all", "that's all for now") says goodbye and ends the session |
 | `server/bot.py` | The 5-minute idle timeout now counts only Jarvie speaking or a turn you start. Before, any voice in the room kept the session open. |
 | `server/jarvie/usage/static/widget.js` | Presses Connect on `/client/?wake=1` |
 | `server/models/live/jarvie_wake_up.onnx` | The model. Its own folder, because `compare_models.ipynb` loads every `models/jarvie_wake*.onnx` and 0.3.0 can't read this one. |

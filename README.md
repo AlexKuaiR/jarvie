@@ -6,7 +6,7 @@ Today Jarvie handles voice conversations, calendar queries, and academic deadlin
 includes a **literature graph** built from your Zotero library and its citations.
 
 > **Note:** while the bot is running, say **"Jarvie"** to talk to it ("Jarvis" deliberately doesn't
-> work), or **"Jarvie, go to sleep"** to end the conversation. On a Mac, a menu bar button can start
+> work), or **"Jarvie, go to sleep"** or **"Jarvie, that's all"** to end the conversation. On a Mac, a menu bar button can start
 > it when you say "Jarvie, wake up"; see [the listener](docs/wakeword-mac-listener-plan.md).
 
 ## What works today

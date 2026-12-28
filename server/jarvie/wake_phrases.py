@@ -48,7 +48,14 @@ DEEPGRAM_KEYTERMS = ["Jarvie"]
 LISTENER_PHRASES = ["jarvie wake up"]
 
 # Said while the bot runs, these end the conversation.
-SLEEP_PHRASES = ["jarvie go to sleep", "jarvie sleep now"]
+SLEEP_PHRASES = [
+    "jarvie go to sleep",
+    "jarvie sleep now",
+    "jarvie that's all",
+    "jarvie that's all for now",
+    "jarvie that is all",
+    "jarvie that is all for now",
+]
 
 # Matching is done on a normalized transcript: lowercase, punctuation removed, spaces collapsed.
 FOLLOW_WORD_SPELLINGS = {"wakie": ["wakie", "wakey", "wacky", "waky", "wake"]}

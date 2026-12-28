@@ -26,7 +26,14 @@ def test_pipecat_default_still_starts_idle():
 
 @pytest.mark.parametrize(
     "heard",
-    ["Jarvie, go to sleep.", "Okay jarvy, go to sleep now please", "Jarvie, sleep now."],
+    [
+        "Jarvie, go to sleep.",
+        "Okay jarvy, go to sleep now please",
+        "Jarvie, sleep now.",
+        "Jarvie, that's all.",
+        "Okay Jarvie, that's all for now.",
+        "Jarvie, that is all.",
+    ],
 )
 def test_sleep_command(heard):
     assert is_sleep_command(heard)
@@ -39,6 +46,8 @@ def test_sleep_command(heard):
         "Jarvie, remind me to go to sleep.",
         "Jarvie, go to sleep mode settings.",
         "Jarvis, go to sleep.",
+        "That's all for now.",
+        "Jarvie, that's all I need for the report, now email it.",
         "Jarvie, wake up.",
     ],
 )
