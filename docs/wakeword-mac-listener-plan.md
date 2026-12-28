@@ -32,7 +32,7 @@ recognizing whose voice it is.
 ```
 
 1. **Listen.** `sounddevice` passes 80 ms blocks to `jarvie_wake_up.onnx`. The last 3 seconds stay in memory only.
-2. **Check.** At a score of 0.6 or more, send those 3 seconds to Deepgram and look for "jarvie wake up" in any accepted
+2. **Check.** At a score of 0.4 or more, send those 3 seconds to Deepgram and look for "jarvie wake up" in any accepted
    spelling. No match: log it and keep listening. No audio leaves the Mac before this point.
 3. **Start.** Close the microphone, play a short system sound, start `bot.py`, and open its page once the server answers.
 4. **Wait.** `bot.py` exits when its conversation ends. The listener then closes the window and listens again.
@@ -54,7 +54,7 @@ lets us close it without touching your normal tabs, and allows the flag that let
 |---|---|---|
 | Upgrade livekit-wakeword first? | **No** | The model runs on `onnxruntime`, which is already installed. Running it takes about 25 lines, already proven in `score_v2.py`. M1 stays scoreable, and stages 1 and 2 of the v2 plan can wait. |
 | How the switch works | A small Swift app, `server/macos/`, that runs the listener as its child | "Off" means no listener process. The app restarts it after a crash. A real app gets a proper microphone prompt, which a LaunchAgent may not. No new Python package. |
-| Threshold | 0.6 | Your choice from 2026-12-27. The transcript check removes most of the remaining false alarms. |
+| Threshold | 0.4 (was 0.6) | Measured with `jarvie/eval/listener_eval.py`, including the Deepgram check, on the training-session takes. 0.4 woke on 46 of 56 real phrases and 0 of 388 others; 0.6 woke on 43 and 0. Quiet desk takes stay at 12 of 20 either way. Everyday audio was only 10 minutes, so false wakes over time are still unproven. |
 | Deepgram unreachable | Stay asleep, log it | The conversation needs Deepgram anyway. |
 | Turning it off mid-conversation | The conversation finishes | "Off" stops the listening, not Jarvie. |
 | Saving audio of false alarms | Off | Only the time, score, transcript and outcome are logged, in `~/jarvie-data/logs/listener.log`. |

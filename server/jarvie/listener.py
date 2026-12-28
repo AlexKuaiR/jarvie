@@ -30,7 +30,7 @@ from .wake_phrases import LISTENER_PHRASES, deepgram_transcriber, phrase_pattern
 
 SERVER_DIR = Path(__file__).resolve().parents[1]
 MODEL = SERVER_DIR / "models" / "live" / "jarvie_wake_up.onnx"
-THRESHOLD = 0.6  # chosen from the live run; see docs/wakeword-v2-handoff.md
+THRESHOLD = 0.4  # from jarvie/eval/listener_eval.py; see docs/wakeword-mac-listener-plan.md
 RATE = 16000
 BLOCK = 1280  # the model takes 80 ms at a time
 KEEP_BLOCKS = 38  # about 3 s
@@ -92,6 +92,7 @@ def wait_for_phrase(
     detector: Detector,
     transcribe: Callable[[bytes], str],
     report: Callable[[str], None],
+    threshold: float = THRESHOLD,
 ) -> bool:
     """True once the phrase is heard and confirmed; False if `blocks` ends first (switched off)."""
     pattern = phrase_pattern(LISTENER_PHRASES)
@@ -104,7 +105,7 @@ def wait_for_phrase(
         if zeros >= SILENT_BLOCKS:
             raise MicrophoneError("the microphone delivers only silence")
         score = detector.score(block)
-        if score < THRESHOLD:
+        if score < threshold:
             continue
         detector.reset()
         if bot_running():
