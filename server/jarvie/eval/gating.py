@@ -24,76 +24,21 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import pandas as pd
 
-from ..wake_phrases import DEEPGRAM_KEYTERMS, JARVIE_SPELLINGS, STAGE1_PHRASES
-
-# Stage-1 phrases and the spellings Deepgram may use for "jarvie" (not a dictionary word) live in
-# jarvie/wake_phrases.py, shared with bot.py. "Jarvis" is not one of them: it must not wake Jarvie.
-# Matching is done on a normalized transcript: lowercase, punctuation removed, spaces collapsed.
-FOLLOW_WORD_SPELLINGS = {"wakie": ["wakie", "wakey", "wacky", "waky", "wake"]}
-
-
-def normalize(text: str) -> str:
-    text = re.sub(r"[^a-z0-9' ]+", " ", text.lower())
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def phrase_pattern(
-    phrases: list[str] = STAGE1_PHRASES, jarvie_spellings: list[str] = JARVIE_SPELLINGS
-) -> re.Pattern:
-    """One regex matching any stage-1 phrase, with any spelling of "jarvie" (and "wakie").
-
-    Optional comma/pause between the name and the command is already removed by normalize().
-    """
-    alternatives = []
-    for phrase in phrases:
-        words = normalize(phrase).split()
-        parts = []
-        for w in words:
-            if w == "jarvie":
-                parts.append("(?:" + "|".join(map(re.escape, jarvie_spellings)) + ")")
-            elif w in FOLLOW_WORD_SPELLINGS:
-                parts.append("(?:" + "|".join(map(re.escape, FOLLOW_WORD_SPELLINGS[w])) + ")")
-            else:
-                parts.append(re.escape(w))
-        alternatives.append(r"\s".join(parts))
-    return re.compile(r"\b(?:" + "|".join(alternatives) + r")\b")
-
-
-def transcript_detects(transcript: str, pattern: re.Pattern | None = None) -> bool:
-    return bool((pattern or phrase_pattern()).search(normalize(transcript)))
-
+# Matching and transcription are shared with the listener; see jarvie/wake_phrases.py.
+from ..wake_phrases import (  # noqa: F401
+    Transcriber,
+    deepgram_transcriber,
+    normalize,
+    phrase_pattern,
+    transcript_detects,
+)
 
 # --- Deepgram transcription (cached) -------------------------------------------------------------
-
-Transcriber = Callable[[bytes], str]
-
-
-def deepgram_transcriber(api_key: str, model: str = "nova-3-general") -> Transcriber:
-    """Prerecorded transcription with the same model, keyterm and formatting as the bot's stream."""
-    from deepgram import DeepgramClient
-
-    client = DeepgramClient(api_key=api_key)
-
-    def transcribe(audio: bytes) -> str:
-        response = client.listen.v1.media.transcribe_file(
-            request=audio,
-            model=model,
-            keyterm=DEEPGRAM_KEYTERMS,
-            smart_format=False,
-            punctuate=True,
-        )
-        channels = getattr(getattr(response, "results", None), "channels", None) or []
-        if not channels or not channels[0].alternatives:
-            return ""
-        return channels[0].alternatives[0].transcript or ""
-
-    return transcribe
 
 
 def transcribe_clips(files: list[Path], transcribe: Transcriber, cache_dir: Path) -> dict[str, str]:

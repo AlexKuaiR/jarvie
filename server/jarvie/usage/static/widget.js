@@ -219,3 +219,20 @@
   load(false);
   setInterval(() => { if (panel.hidden) load(false); }, SLOW_MS);
 })();
+
+// The wake-word listener opens /client/?wake=1: connect without a click. The page ignores presses
+// until it has loaded, so press until the button changes, then never again (hanging up must stick).
+if (new URLSearchParams(location.search).has("wake")) {
+  let pressed = false;
+  const timer = setInterval(() => {
+    const connect = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Connect",
+    );
+    if (connect) {
+      connect.click();
+      pressed = true;
+    } else if (pressed) {
+      clearInterval(timer);
+    }
+  }, 500);
+}

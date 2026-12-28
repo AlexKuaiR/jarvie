@@ -29,7 +29,12 @@ from loguru import logger
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import LLMRunFrame, TTSSpeakFrame
+from pipecat.frames.frames import (
+    BotSpeakingFrame,
+    LLMRunFrame,
+    TTSSpeakFrame,
+    UserStartedSpeakingFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineParams, PipelineTask
@@ -49,6 +54,7 @@ from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
+from jarvie import one_session
 from jarvie.career.tools import CAREER_TOOLS
 from jarvie.config import TZ
 from jarvie.interruptions import BackchannelAwareStart
@@ -64,7 +70,7 @@ from jarvie.tasks.tools import TASK_TOOLS
 from jarvie.tasks.tools import CALENDAR_TOOLS
 from jarvie.tools import ALL_TOOLS, briefing
 from jarvie.usage.session import UsageObserver
-from jarvie.wake import AwakeAtStartWakePhrase
+from jarvie.wake import AwakeAtStartWakePhrase, SleepCommand
 from jarvie.wake_phrases import DEEPGRAM_KEYTERMS, STAGE2_PHRASES
 
 load_dotenv(override=True)
@@ -218,6 +224,7 @@ async def run_bot(transport: BaseTransport):
         [
             transport.input(),
             stt,
+            SleepCommand(),
             user_aggregator,
             llm,
             tts,
@@ -233,6 +240,9 @@ async def run_bot(transport: BaseTransport):
             enable_usage_metrics=True,
         ),
         observers=[UsageObserver()],
+        # After 5 minutes (Pipecat's default) without these, the session ends. Its default list also
+        # counts any voice in the room, so a TV would keep the session open.
+        idle_timeout_frames=(BotSpeakingFrame, UserStartedSpeakingFrame),
     )
 
     # Say when a job search finishes, once nobody is talking. Spoken as written, not via the LLM.
@@ -323,7 +333,11 @@ async def bot(runner_args: RunnerArguments):
             logger.error(f"Unsupported runner arguments type: {type(runner_args)}")
             return
 
-    await run_bot(transport)
+    one_session.started()
+    try:
+        await run_bot(transport)
+    finally:
+        one_session.ended()
 
 
 if __name__ == "__main__":
@@ -332,4 +346,5 @@ if __name__ == "__main__":
     from jarvie.usage.routes import register_usage_routes
 
     register_usage_routes(app)  # the usage bars on /client; must come before main()
+    one_session.arm()
     main()

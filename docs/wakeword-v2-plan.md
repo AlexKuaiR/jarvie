@@ -197,6 +197,9 @@ that nothing on it is still needed.
 
 ## Stage 3: the listener that starts the bot
 
+**Replaced by [wakeword-mac-listener-plan.md](wakeword-mac-listener-plan.md) (2026-12-27),** which doesn't need stage 1
+first. The sketch below is kept for reference.
+
 This is new behaviour, so it gets its own short design and approval. Proposed shape:
 
 ```
@@ -233,8 +236,8 @@ Both of these phrases are said while the bot is running, when Deepgram already h
 **Sleep is part of stage 3.** The listener resumes only when the bot exits, so the bot needs ways to stop:
 1. **By voice:** "jarvie, go to sleep" or "jarvie, sleep now", in any accepted spelling of the name. Say a short
    goodbye, then end the session.
-2. **By silence:** end the session after a set time without speech. Suggested: 5 minutes. Today, 10 seconds of
-   silence only makes the bot wait for its name again; it keeps running.
+2. **By silence:** end the session after a set time without speech. Suggested: 5 minutes. Pipecat already does
+   this, but any speech in the room resets its timer.
 
 Test both with made-up transcripts, including phrases that must not end the session, such as "remind me to go to
 sleep early".
