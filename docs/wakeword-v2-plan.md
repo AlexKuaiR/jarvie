@@ -1,7 +1,17 @@
 # Plan: move to livekit-wakeword 2 with one phrase, "jarvie wake up"
 
 Written 2026-12-26. Evidence and background: [wakeword-v2-handoff.md](wakeword-v2-handoff.md).
-Status: **plan only. No code or dependency has changed.** Each stage needs the user's go-ahead.
+
+**Status, 2026-12-27:**
+
+| Stage | State |
+|---|---|
+| 0. Prove the model | Live run done; scoring script written. **The fresh test set is still open.** |
+| 1. Upgrade and switch the evaluation | Not started. No longer needed for the listener. |
+| 2. Remove the 0.3.0 pipeline | Not started |
+| 3. Listener | **Built**, before stages 1 and 2: [wakeword-mac-listener-plan.md](wakeword-mac-listener-plan.md) |
+
+Stages 1 and 2 still need the user's go-ahead.
 
 ## Outcome
 
@@ -13,8 +23,8 @@ the Raspberry Pi, and training on the user's recordings.
 
 ## What the code looks like today
 
-- The bot uses no local wake-word model. Only evaluation (`server/jarvie/eval/`) and training
-  (`server/training/`) import livekit-wakeword, so upgrading it doesn't change how the bot runs.
+- The listener runs the version 2 model directly on `onnxruntime`, without the livekit-wakeword package. Only evaluation (`server/jarvie/eval/`) and training
+  (`server/training/`) import livekit-wakeword, so upgrading it doesn't change how Jarvie runs.
 - **The upgrade resolves cleanly.** In a throwaway copy of `uv.lock`, 0.3.0 to 2.2.0 changed that one
   package and nothing else. It hasn't been installed or run in the project's environment.
 - 2.2.0 can't load M1-M4, and 0.3.0 can't load the new model. The final comparison with M1 therefore
@@ -23,26 +33,29 @@ the Raspberry Pi, and training on the user's recordings.
 
 ## Stage 0: prove the model (no repo changes)
 
-**Live run so far:** four intended detections and one false one. Total listening time and misses are unknown.
+**Live run:** done; results are in the handoff.
 
 **Don't choose a threshold from the scores the listener prints.** It reports the first score at or above
 the threshold and then resets, so 0.55 means "just crossed 0.5", not "barely sure". The false detection's
 0.62 can't be compared with the real ones' 0.54-0.78.
 
-1. **User:** run two listeners at once, at 0.5 and 0.7, for 2-3 hours, and log which one catches each
+1. **Done. User:** run two listeners at once, at 0.5 and 0.7, for 2-3 hours, and log which one catches each
    phrase and each false detection. This shows directly what a higher threshold costs.
-2. **Agent, with approval:** write the scoring script and prompts file described below.
+2. **Done. Agent:** write the scoring script and prompts file described below.
 3. **User:** record the test set on a day with no training takes.
 4. **User:** run the script and paste its output.
 
 ### The test-set scoring script
 
-**File:** `~/livekit-trial/score_testset.py`, outside the repo. It starts as a copy of `score_v2.py`, whose version 2
-and M1 scoring already works. It is temporary: after stage 1, `compare.py` does this job.
+**To check the live setup**, including the Deepgram check, use `uv run python -m jarvie.eval.listener_eval --test`
+instead. The script below compares the model alone with M1.
+
+**File:** `~/livekit-trial/score_testset.py`, outside the repo. It imports its scorers from `score_v2.py`, so keep
+both files. It is temporary: after stage 1, `compare.py` does this job.
 
 ```shell
 cd ~/pipecat-quickstart/server
-uv run python ~/livekit-trial/score_testset.py ~/livekit-trial/jarvie_wake_up.onnx --threshold 0.6
+uv run python ~/livekit-trial/score_testset.py ~/livekit-trial/jarvie_wake_up.onnx --threshold 0.4
 ```
 
 **What changes from `score_v2.py`:**
@@ -52,7 +65,7 @@ uv run python ~/livekit-trial/score_testset.py ~/livekit-trial/jarvie_wake_up.on
 | Recordings | `~/jarvie-data/real/v1` (training takes) | `~/jarvie-data/audio/wake` (test takes) |
 | Which takes | All of them | Only those in `manifest.csv`, which leaves out the 57 older clips |
 | Models | Version 2, M1, M2, M4 | Version 2 and M1 |
-| Threshold | Fixed at 0.5 | `--threshold`, chosen from the live run **before** scoring |
+| Threshold | Fixed at 0.5 | `--threshold`, chosen **before** scoring: 0.4, from `listener_eval` on training takes |
 
 **Rules:**
 - A "pos" take whose text says "jarvie, wake up" must fire. Every "neg" take must not. Any other take is skipped, and
@@ -66,7 +79,8 @@ uv run python ~/livekit-trial/score_testset.py ~/livekit-trial/jarvie_wake_up.on
    and caught when at most 2%, 5% and 10% wrongly fire.
 2. Every miss and every wrong fire by version 2: file name, spoken text and highest score. Unlike the live listener's
    scores, these are true peaks.
-3. PASS or FAIL for the first two checks in the table below. The third comes from the live run.
+3. PASS or FAIL for the first two checks in the table below. The third comes from live use, and has not been
+   measured at 0.4: the live run used 0.5 and 0.7.
 
 **Checks before the user runs it**, on made-up files only:
 - Fake recordings with known answers give the expected counts, skips, errors and PASS or FAIL.
@@ -142,10 +156,10 @@ All three must pass, with proposed numbers the user can change:
 | Check | Pass |
 |---|---|
 | Against M1, at most 5% wrongly firing | At least 15 percentage points ahead |
-| Recall on quiet desk takes at the chosen threshold | At least 80% (now 14/20) |
+| Recall on quiet desk takes at the chosen threshold | At least 80% (14/20 for the model alone at 0.5) |
 | False detections, before the transcript check | At most 1 per hour |
 
-**If it fails,** retrain the same phrase before touching the repo. In order:
+**If it fails,** retrain the same phrase before starting stage 1. In order:
 1. Add whatever caused false detections as near misses: `setup --hard-negative "..."`.
 2. Generate more speech with `--clips`. This multiplies the credit used, so check the balance first.
 
@@ -163,9 +177,11 @@ One reviewable change. Undo it by reverting the commit; M1 and its 0.3.0 code st
 | `server/jarvie/eval/wakeword.py` | Load models with livekit's `WakeWordModel`. `score_clip` resets the model, then feeds 80 ms at a time and keeps every score. Remove the featurizer, window and hop code. |
 | `server/jarvie/eval/compare.py` | Update `score_models` to the simpler calls. Tables stay the same. |
 | `server/jarvie/eval/gating_eval.ipynb` | Update its model loading and scoring cells |
-| `server/jarvie/wake_phrases.py` | `STAGE1_PHRASES = ["jarvie wake up"]` |
+| `server/jarvie/wake_phrases.py`, `server/tests/test_gating.py` | `STAGE1_PHRASES = ["jarvie wake up"]`; the tests expect the other phrases today |
+| `server/jarvie/eval/compare_models.ipynb` | Look for models in `live/` |
 | `server/tests/test_wakeword_eval.py`, `test_compare_e2e.py` | Replace the fake 0.3.0 model with a fake streaming one. Point the real-model tests at the new file: they look for `jarvie_wake.onnx`, which no longer exists, so today they are skipped. |
-| `server/models/` | Add `jarvie_wake_up.onnx`; move M1-M4 to `old/`. The existing `jarvie_wake*` search finds the new name. |
+| `server/models/` | Move M1-M4 to `old/m1-m4/` (`old/` already has a different `jarvie_wake__B__base.onnx`), and point the evaluation at `live/jarvie_wake_up.onnx`, which is already there. |
+| `server/jarvie/listener.py` | Replace its `Detector` with livekit's `WakeWordModel`, if the package moves to the main dependencies |
 
 Things that could go wrong:
 - **State carried between clips.** Version 2 remembers earlier audio, so a missing reset would let one clip affect
@@ -174,8 +190,9 @@ Things that could go wrong:
   wake phrase there. `bot.py` doesn't use that list.
 - **Old recordings.** Test takes of the other four phrases must not be counted as misses. The new test set has none.
 
-**Done when:** the tests, `ruff` and `pyright` show no new failures, and `compare.py` and the stage 0 script give the
-same scores on the same clips to within 0.001.
+**Done when:** the tests, `ruff` and `pyright` show no new failures, and `compare.py` matches the
+stage 0 script's version 2 scores to within 0.001. Save those scores before the upgrade: the script needs 0.3.0 for M1,
+and today it prints scores only for misses and wrong fires.
 
 ## Stage 2: remove the 0.3.0 training pipeline
 
@@ -197,30 +214,8 @@ that nothing on it is still needed.
 
 ## Stage 3: the listener that starts the bot
 
-**Replaced by [wakeword-mac-listener-plan.md](wakeword-mac-listener-plan.md) (2026-12-27),** which doesn't need stage 1
-first. The sketch below is kept for reference.
-
-This is new behaviour, so it gets its own short design and approval. Proposed shape:
-
-```
-microphone -> version 2 model -> transcript check -> start bot.py
-   (local)       (local)          (Deepgram, last ~3 s only)
-```
-
-- **Listen:** `sounddevice`, already a dependency, passes 80 ms blocks to the model. Keep the last 3 seconds in memory.
-- **Check:** only after the model fires, send those 3 seconds to Deepgram and look for the phrase using the existing
-  matching in `gating.py`. Ordinary false detections, like the one in the live run, should be stopped here.
-  This step decides how many false starts the user actually sees.
-- **Start:** launch the bot, stop listening while it runs, and resume when it exits. This needs the
-  sleep command and silence limit described in the next section.
-- **Dependencies:** move livekit-wakeword from `dev` to the main list. It needs only `numpy` and `onnxruntime`, which the bot
-  already installs through Pipecat.
-- **Tests:** a scripted detector, a fake transcript and a fake launcher. No microphone, network or real bot.
-
-Decisions for the user at that point:
-1. If Deepgram can't be reached, start anyway or stay asleep? Suggested: stay asleep and log it.
-2. Start automatically at login, or by hand? Suggested: by hand until it has run well for a week.
-3. Save the audio of false detections locally to improve the model? Suggested: off by default.
+**Built on 2026-12-27.** The design, decisions and remaining checks are in
+[wakeword-mac-listener-plan.md](wakeword-mac-listener-plan.md).
 
 ## The name and sleep models
 
@@ -229,23 +224,15 @@ Both of these phrases are said while the bot is running, when Deepgram already h
 
 | | "Jarvie" alone | "Jarvie, go to sleep" |
 |---|---|---|
-| Today | `bot.py` finds the name in the transcript | Nothing: the bot has no sleep command |
-| Plan | Keep it as it is | Match it in the transcript and end the session cleanly |
+| Today | `bot.py` finds the name in the transcript | `SleepCommand` matches it in the transcript and ends the session |
 | Train a model later if | Room audio should stop going to Deepgram between turns, or that cost matters | No reason expected |
 
-**Sleep is part of stage 3.** The listener resumes only when the bot exits, so the bot needs ways to stop:
-1. **By voice:** "jarvie, go to sleep" or "jarvie, sleep now", in any accepted spelling of the name. Say a short
-   goodbye, then end the session.
-2. **By silence:** end the session after a set time without speech. Suggested: 5 minutes. Pipecat already does
-   this, but any speech in the room resets its timer.
-
-Test both with made-up transcripts, including phrases that must not end the session, such as "remind me to go to
-sleep early".
+The session also ends after 5 minutes without a turn from the user or a reply from Jarvie.
 
 **The name model comes back only with the stage-2 gate** in `server/training/STAGE2_GATE.md`. "Jarvie" alone is short
 and hard to detect, and a miss means the user is ignored. If the gate is wanted, train a version 2 "jarvie" model
 (about $1.60 of credit) and measure its recall and false detections per hour before building anything. M1's
-`jarvie_name` stays in `server/models/old/` as a reference, but 2.2.0 can't load it.
+`jarvie_name` stays in `server/models/` as a reference (stage 1 moves it to `old/m1-m4/`), but 2.2.0 can't load it.
 
 ## When more phrases can be added
 
@@ -259,7 +246,8 @@ Then add one phrase at a time, in this order: "jarvie help me", "jarvie are you 
 
 1. Train its own model: `setup`, then `train`. At about $1.60 each, the free credit covers roughly one a month.
 2. Pass the stage 0 checks for that phrase.
-3. Add it to `STAGE1_PHRASES` and load it beside the first. `WakeWordModel` accepts several models at once.
+3. Add it to `LISTENER_PHRASES` and load it beside the first. That needs a second
+   `Detector` in `listener.py`, or stage 1 first: 2.x's `WakeWordModel` accepts several models at once.
 4. Measure false detections with all models running, because each one adds its own.
 
 If most of the value turns out to be in "jarvie, wake up", stopping at one phrase is a good result.
@@ -271,13 +259,10 @@ If most of the value turns out to be in "jarvie, wake up", stopping at one phras
 | 0. Prove the model | Agent writes the scoring script; user records and runs it | Nothing |
 | 1. Upgrade and evaluation | Agent | Stage 0 passes |
 | 2. Remove the old pipeline | Agent | Stage 1 is accepted |
-| 3. Listener | Agent, after a short design | Stage 1; doesn't need stage 2 |
+| 3. Listener | Done | - |
 | More phrases | User trains; agent wires in | One good week of stage 3 |
 
 ## Not verified
 
-- The current test suite: this session's sandbox blocks a check of `server/.env` that `pytest` makes, so there is
-  no baseline yet. Run the tests before stage 1 begins.
 - 2.2.0 installed in the project's environment.
-- How well Deepgram transcribes a 3-second "jarvie, wake up" clip, especially a quiet one. If it often misses, the
-  check would reject real attempts, so measure it before building stage 3.
+- Version 2 against M1 on a fresh test set.

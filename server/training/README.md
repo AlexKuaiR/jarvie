@@ -5,17 +5,22 @@ evaluated on real voice recordings, plus a log of results and the problems hit a
 There are three models: `jarvie_wake` (stage 1, a full phrase like "jarvie, wake up"),
 `jarvie_name` (stage 2, "jarvie" alone) and `jarvie_sleep` (optional).
 
-The bot doesn't use these models yet. It matches the phrases in `server/jarvie/wake_phrases.py`
-against the Deepgram transcript ("jarvis" deliberately doesn't count). The models are for the
-planned local wake-word daemon / Raspberry Pi edge detector, and possibly the stage-2 gate in
-`STAGE2_GATE.md`.
+**These are not the models Jarvie runs.** Since 2026-12-27 the Mac listener (`server/jarvie/listener.py`)
+uses `server/models/live/jarvie_wake_up.onnx`, trained with livekit-wakeword 2.2.0 on one phrase, "jarvie
+wake up". How it was made: [wakeword-v2-handoff.md](../../docs/wakeword-v2-handoff.md). How it runs:
+[wakeword-mac-listener-plan.md](../../docs/wakeword-mac-listener-plan.md). "Jarvie" alone and "jarvie, go
+to sleep" are matched in the Deepgram transcript, with the phrases in `server/jarvie/wake_phrases.py`
+("jarvis" deliberately doesn't count).
+
+This folder's training pipeline works only with livekit-wakeword 0.3.0. **Training with it is paused**, and
+[the version 2 plan](../../docs/wakeword-v2-plan.md) proposes removing it. The recorder is still in use.
 
 ## Files
 
 | Path | What it is |
 |---|---|
 | `server/training/wakeword_pipeline.py` | Cached, resumable training pipeline around livekit-wakeword |
-| `server/training/train_wakeword_runpod.ipynb` | The notebook to run on RunPod; all settings in cell 3 |
+| `server/training/train_wakeword_runpod.ipynb` | The notebook to run on RunPod; settings in section 3, plus an optional cell after it for the name model |
 | `server/training/run_training.sh`, `train.py` | The same training as one terminal command, using the notebook's settings; keeps going when you disconnect |
 | `server/training/requirements-pod.txt` | Packages the pod needs, for both the notebook and the script |
 | `server/training/monitor.py` | Terminal progress view of every stage, independent of the notebook |
@@ -24,21 +29,24 @@ planned local wake-word daemon / Raspberry Pi edge detector, and possibly the st
 | `server/training/STAGE2_GATE.md` | Design (not built): the name model gating audio to Deepgram, and what that needs from the model |
 | `server/training/record_session.py`, `recording_prompts.txt` | Guided recording of training/test clips from a prompt list |
 | `server/training/train_wakeword_colab.ipynb` | Earlier Colab version; superseded by the RunPod notebook |
-| `server/jarvie/eval/compare.py`, `compare_models.ipynb` | **Start here for evaluation**: every `jarvie_<MODE>*.onnx` in `server/models/` on your and other people's test recordings, plus false fires per hour of everyday audio (run on the Mac) |
+| `server/jarvie/eval/listener_eval.py` | **Start here for the live model**: plays your recordings through the listener's own code, Deepgram check included, at several thresholds |
+| `server/jarvie/eval/compare.py`, `compare_models.ipynb` | Evaluation of the 0.3.0 models: every `jarvie_<MODE>*.onnx` in `server/models/` on your and other people's test recordings, plus false fires per hour of everyday audio (run on the Mac) |
 | `server/jarvie/eval/wakeword.py` | Scores recorded clips with a trained model; recall / false accepts / thresholds |
 | `server/jarvie/eval/wakeword_eval.ipynb` | Older single-model evaluation; expects `jarvie_wake.onnx` / `jarvie_sleep.onnx` exactly |
-| `server/jarvie/eval/gating.py`, `gating_eval.ipynb` | Always-on bot vs wake-word daemon: accuracy (Deepgram transcript matching vs the local model) and cost per day |
-| `server/models/` | The `.onnx` models currently being evaluated (not committed) |
-| `server/tests/test_wakeword_pipeline.py`, `test_real_data.py`, `test_record_session.py`, `test_wakeword_eval.py`, `test_compare.py`, `test_compare_e2e.py` | Tests for the above |
+| `server/jarvie/eval/gating.py`, `gating_eval.ipynb` | Always-on bot vs local wake-word listener: accuracy (Deepgram transcript matching vs a 0.3.0 model) and cost per day |
+| `server/models/` | The 0.3.0 `.onnx` models being compared (M1-M4). `live/` holds the version 2 model in use, `old/` earlier ones |
+| `server/tests/test_wakeword_pipeline.py`, `test_real_data.py`, `test_record_session.py`, `test_wakeword_eval.py`, `test_compare.py`, `test_compare_e2e.py`, `test_gating.py`, `test_listener_eval.py`, `test_train_script.py` | Tests for the above |
 
 ## Workflow
 
-`RECORDING_GUIDE.md` has the full step-by-step version.
+This is the 0.3.0 workflow; training with it is paused. `RECORDING_GUIDE.md` has the full step-by-step
+version.
 
 1. **Record** training and test clips on the Mac with `training/record_session.py` (below).
 2. **Train** on RunPod with `train_wakeword_runpod.ipynb` (variants A, B, C, the M1-M4 families
    and tuning trials).
-3. **Download** the `.onnx` files. Move the previous ones to `server/models/old/` (the notebook
+3. **Download** the `.onnx` files. Move the previous ones to a new folder in `server/models/old/`, which
+   already holds files with the same names (the notebook
    doesn't look in subfolders), then copy the new ones into `server/models/` with their names
    unchanged (`<model>__<variant>__<trial>.onnx`).
 4. **Evaluate** with `jarvie/eval/compare_models.ipynb`: set `MODE` (`wake`, `name` or `sleep`),
@@ -74,7 +82,7 @@ three cached stages, each in its own folder named after a hash of the settings t
 | Stage | Contents | Reruns only when you change |
 |---|---|---|
 | `gen` | speech synthesis (Piper TTS) | phrases, negatives, sample counts, `length_scales` |
-| `aug` | augmentation, then feature extraction | the variant's augmentation settings, or your noise recordings |
+| `aug` | augmentation, then feature extraction | the variant's augmentation settings, your noise recordings, or your real recordings and their options |
 | `train` | train, export to ONNX, evaluate | training settings (a "trial") |
 
 Each stage hard-links the previous stage's outputs and writes `_done.json` when finished;
@@ -91,7 +99,7 @@ pipe.run("C")  # your room's noise
 ```
 
 Layout on the RunPod network volume (`/workspace/wakeword/`): `data/` (livekit setup, ~16 GB,
-downloaded once), `noise/uploads/<set>/` and `noise/<set>/` (16 kHz copies), `stages/`, `models/`
+downloaded once), `noise/uploads/<set>/` and `noise/<set>/` (16 kHz copies), `real/uploads/<set>/`, `stages/`, `models/`
 (`<model>__<variant>__<trial>.onnx`), `results.csv`.
 
 ### Augmentation variants
@@ -116,8 +124,8 @@ while their augmentation runs, then restore the originals.
 - Phrases stay under ~2 s even when slow: livekit trains on 2.0 s windows and crops the *start* of
   longer clips, so "jarvie, I need some help" (slow) lost "jarvie". Replaced by "jarvie, help me".
 - `custom_negative_phrases` list the phrases without "jarvie" ("wake up", "help me", ...) and
-  sound-alikes; livekit's automatic negatives only swap sounds within single words. Each model also
-  gets the other model's phrases as negatives. The listed phrases make up about 25% of the synthetic
+  sound-alikes; livekit's automatic negatives only swap sounds within single words. The wake and
+  sleep models also get each other's phrases as negatives. The listed phrases make up about 25% of the synthetic
   negatives (`LISTED_NEGATIVE_SHARE`); livekit alone would say each about once in 20,000 clips.
 - `length_scales` widened to 0.65-1.2 for fast/slow speech; `model_size: medium` for now (`small`
   for the Pi); `n_samples` 20,000, `steps` 80,000, `max_negative_weight` 3000,
@@ -132,7 +140,7 @@ near-misses ("jacky wake up") still fire. So real recordings are added to traini
 |---|---|---|
 | M1 | synthetic (B) | `pipe.run("B")` |
 | M2 | synthetic + your recordings | `pipe.run("B", real="v1")` |
-| M3 | your recordings only (+ livekit's real background speech as general negatives) | `pipe.run("B", real="v1", synthetic=False)` |
+| M3 | your recordings only (+ livekit's real background speech as general negatives) | `pipe.run("B", real="v1", synthetic=False, models=["jarvie_wake", "jarvie_name"])` |
 | M4 | B fine-tuned on your recordings (+10% synthetic rehearsal) | `pipe.run("B", trial="ft", real="v1", synthetic_share=0.1, init_from=("B", "base"), steps=5000, learning_rate=1e-5)` |
 
 - **Recording**: `uv run python training/record_session.py <section> --position ... --condition ...`
@@ -198,12 +206,13 @@ code this pipeline uses.
 - The featurizer must match livekit's preprocessing exactly: float audio in [-1, 1] into
   livekit's bundled mel/embedding models. An earlier version used openWakeWord's featurizer
   (int16-scale audio), which shifted scores (normal-pace EER 29.4% vs 23.5%).
-  `test_featurizer_matches_livekit_wakeword` pins this to livekit's `WakeWordModel`.
-- Normal pace is the primary result; section 10 compares fast, slow, extreme (fast + slow) and
+  `test_featurizer_matches_livekit_wakeword` checks this against livekit's `WakeWordModel`, but it is
+  skipped unless `server/models/jarvie_wake.onnx` exists (today it's only in `old/`).
+- Normal pace is the primary result. In the older `wakeword_eval.ipynb`, section 10 compares fast, slow, extreme (fast + slow) and
   composite, each against negatives of the same pace (`MATCH_NEGATIVE_PACE`); section 11 breaks
   negatives down by similarity tier.
 - With minutes of negative audio, false accepts per hour can't be checked against a 0.1/h budget
-  (one false accept = 1/H per hour), so the notebook uses the equal-error-rate (EER) threshold
+  (one false accept = 1/H per hour), so that notebook uses the equal-error-rate (EER) threshold
   until there are >= 10 h of negatives.
 - All reported numbers were re-derived with independent code and matched exactly.
 
@@ -232,12 +241,12 @@ barely detected. Background noise doesn't explain the misses: the clips are clea
 noise floor ~-55 dBFS) and SNR doesn't correlate with score (r = +0.07). Groups are small; treat
 differences under ~20 points as noise.
 
-### 2026-10-13: RunPod run A (in progress)
+### 2026-10-13: RunPod run A
 
 A40 pod, settings above. Speech synthesis ran at ~41 clips/s (vs ~24 on a Colab T4); 50,500
 clips per model (positives, negatives, background; train + test). Augmentation and feature
 extraction were throttled by the thread oversubscription above, fixed mid-run; augmentation was
-kept and extraction restarted with the fix. A, B (and later C) comparison: pending.
+kept and extraction restarted with the fix. The comparison is in the next entry.
 
 ### 2026-10-14: A and B vs the old model on the same 57 clips
 
@@ -262,3 +271,27 @@ What looks wrong is in the inputs:
   are cut off. `record.py` now records 4 s after an audible beep.
 - "Similar" negatives 010-013 and "very similar" 016 score 0.9+ on A/B, which forces their
   threshold to ~0.9. Next step: put their wording into `custom_negative_phrases` and retrain.
+
+### 2026-12-26: M1-M4, and livekit-wakeword 2
+
+- On real recordings, the M2-M4 name models fired on roughly half of the negatives, although they scored
+  well on synthetic speech. M1 stayed the pick for both 0.3.0 models. Don't rank models on `results.csv` alone.
+- A version 2 model for "jarvie wake up" caught 49 of 56 real takes and M1 31, when at most 5% of other
+  takes were allowed to fire. Details: [wakeword-v2-handoff.md](../../docs/wakeword-v2-handoff.md).
+
+### 2026-12-27: thresholds for the live listener
+
+`listener_eval.py` on the training-session takes, which this model never trained on. "Woke" is after the
+Deepgram check.
+
+| Threshold | Real phrase: model / woke | Other takes: model / woke |
+|---|---|---|
+| 0.3 | 49/56, 46/56 | 26/388, 0/388 |
+| **0.4 (live)** | 49/56, 46/56 | 18/388, 0/388 |
+| 0.5 | 47/56, 44/56 | 14/388, 0/388 |
+| 0.6 | 45/56, 43/56 | 10/388, 0/388 |
+| 0.7 | 41/56, 39/56 | 6/388, 0/388 |
+| 0.8 | 30/56, 30/56 | 2/388, 0/388 |
+
+Quiet takes at the desk stay at 12 of 20 from 0.3 to 0.7, so a lower threshold doesn't help them. There were
+only 10 minutes of everyday audio, too few to measure false wakes per hour.

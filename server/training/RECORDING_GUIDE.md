@@ -3,10 +3,16 @@
 Step-by-step: recording your own voice data for the three Jarvie wake-word models, then training and
 choosing models. What to say is in `recording_prompts.txt`; the recorder is `record_session.py`.
 
+> **Status, 2026-12-27:** training these models is paused, so don't record sections 2-4 or train (section 5) for now. The
+> listener runs a livekit-wakeword 2 model for "jarvie wake up" only (see `README.md` in this folder). What is
+> still useful is a fresh test set for it: use the prompts and commands in
+> [the version 2 plan](../../docs/wakeword-v2-plan.md) ("The test recordings"), then run
+> `uv run python -m jarvie.eval.listener_eval --test` from `server/`. Sections 0 and 1 apply to that too.
+
 | Model | Fires on | Used for | Prompt sections |
 |---|---|---|---|
-| `jarvie_wake` (stage 1) | "jarvie, wake up", "jarvie, help me", "jarvie, wakie wakie", "jarvie, are you up?" | starting the bot (the planned daemon) | `wake-*` |
-| `jarvie_sleep` | "jarvie, go to sleep", "jarvie, sleep now" | putting it to sleep (planned; probably not needed, see below) | `sleep-*` |
+| `jarvie_wake` (stage 1) | "jarvie, wake up", "jarvie, help me", "jarvie, wakie wakie", "jarvie, are you up?" | starting the bot (the live listener uses a separate version 2 model instead) | `wake-*` |
+| `jarvie_sleep` | "jarvie, go to sleep", "jarvie, sleep now" | putting it to sleep (not needed: bot.py matches the transcript) | `sleep-*` |
 | `jarvie_name` (stage 2) | "jarvie" alone | talking to the bot while it runs (planned; today bot.py matches the transcript) | `name-*` |
 
 Negatives (`neg-*`) are things that must not trigger. "Jarvis" is always a negative.
@@ -14,7 +20,7 @@ Negatives (`neg-*`) are things that must not trigger. "Jarvis" is always a negat
 **Priorities.** The name model is the one that needs the most data: it may gate audio to Deepgram
 (see `STAGE2_GATE.md`), which needs high recall in every room condition and a false-fire rate
 measured per hour of everyday audio. The sleep model is optional: "jarvie, go to sleep" is said while
-the bot runs, so the transcript can catch it, and the sessions below no longer record it.
+the bot runs, and the transcript catches it, so the sessions below no longer record it.
 
 ## 0. Once, before the first session
 
@@ -182,9 +188,7 @@ Two rounds:
 4. Notebook: restart the kernel; cells 1-3; **the stage-2 cell** (adds `jarvie_name`); cell 4.
 5. M2-M4 only: `pipe.prepare_real("v1")`: check the counts per speaker and label.
 6. `pipe.run("B")`: M1. The first run after a phrase-list change regenerates that model's synthetic
-   speech (~1-2 h each). The current models are from before "jarvie, are you up" was added, so the
-   next run regenerates wake and sleep (sleep's negatives include the wake phrases), plus
-   `jarvie_name` once. Runs after that reuse it.
+   speech (~1-2 h each). Other runs reuse it.
 7. Section 7b: M2 `pipe.run("B", real="v1")`, M3 `pipe.run("B", real="v1", synthetic=False)`,
    M4 (the fine-tune cell). Monitor with `watch -n 60 python /workspace/jarvie/server/training/monitor.py`.
    **No sleep recordings** (the sessions above don't make any): M3 trains on your recordings only,
@@ -192,9 +196,9 @@ Two rounds:
    `jarvie_sleep` would have no positives at all. M2 and M4 can keep `jarvie_sleep` (synthetic sleep
    speech, with your recordings as negatives); add the same `models=[...]` to skip it.
 8. Download `/workspace/wakeword/models/` (`runpodctl send`), **stop the pod**. On the Mac, before
-   copying in M1, move the old models aside, so new files with the same names
+   copying in M1, move the old models into a new folder, so new files with the same names
    (`jarvie_wake__B__base.onnx`) don't mix with them. From the repo root:
-   `mkdir -p server/models/old && mv server/models/*.onnx server/models/results.csv server/models/old/`
+   `d=server/models/old/$(date +%F) && mkdir -p $d && mv server/models/*.onnx server/models/results.csv $d/`
    (the notebook only reads `server/models/` itself, not subfolders). Then copy the new `.onnx` files into
    `server/models/`. For M2-M4, skip the move and just add the new files, so M1 stays in the comparison.
 

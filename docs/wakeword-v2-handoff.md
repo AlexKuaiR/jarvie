@@ -2,6 +2,12 @@
 
 Written 2026-12-26, about 22:10 EST.
 
+> **Update, 2026-12-27.** This is a dated record; the parts below about status, scope and remaining work are
+> superseded. The version 2 model now runs live through the
+> [Mac listener](wakeword-mac-listener-plan.md), at a threshold of **0.4** with a Deepgram check, and is
+> committed as `server/models/live/jarvie_wake_up.onnx`. 0.3.0 is still installed for evaluation. Still open:
+> the fresh test set, to be scored at 0.4 and not at the 0.6 named below. Still useful here: how the model was made, and the evidence against M1.
+
 ## Goal and status
 
 The user wants a local model that wakes Jarvie on their voice with few false alarms. The current
@@ -102,7 +108,8 @@ The last four rows use each model's own threshold.
 ## How the model was made
 
 - Folder: `~/livekit-trial`. Model: `jarvie_wake_up.onnx`, 7.4 MB, SHA-256
-  `c4eb1cd029e8ed033075ae445b50bf0b8fdba61af0f187115dd41c8d549f2873`. **No backup is known.**
+  `c4eb1cd029e8ed033075ae445b50bf0b8fdba61af0f187115dd41c8d549f2873`. Committed as
+  `server/models/live/jarvie_wake_up.onnx`.
 - Settings: `jarvie_wake_up.yaml`, all defaults (500 phrase, 500 similar-sounding and 150 sentence clips;
   5,000 steps). The user listened to the samples and said the pronunciation was right.
 - Commands, run in that folder after loading `.env.local`:

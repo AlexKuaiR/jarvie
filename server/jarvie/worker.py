@@ -81,11 +81,11 @@ class WorkerContext:
         return self.email_finder
 
     def get_mailer(self):
-        if self.mailer is None:
-            from .outreach.sender import default_mailer
+        if self.mailer is not None:  # a fake (tests)
+            return self.mailer
+        from .outreach.sender import default_mailer
 
-            self.mailer = default_mailer()
-        return self.mailer
+        return default_mailer()  # not cached, so turning sending off applies right away
 
 
 Handler = Callable[[dict, WorkerContext, Usage], dict]

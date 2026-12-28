@@ -2,7 +2,13 @@
 
 Design notes for using the local `jarvie_name` model to decide when the bot streams audio to
 Deepgram. Nothing here is implemented; it's recorded so the model work in this folder targets what
-the gate needs. The stage-1 wake gate ("jarvie, wake up" starting the bot) is separate.
+the gate needs. The stage-1 wake gate ("jarvie, wake up" starting the bot) is separate, and built:
+see [the listener](../../docs/wakeword-mac-listener-plan.md).
+
+**Status, 2026-12-27: not worth building yet.** With the listener, the bot runs only during a conversation
+and for up to 5 idle minutes after it, so little audio is left to gate. It becomes useful if the bot stays up
+all day. It would then need a new livekit-wakeword 2 name model; the 0.3.0 `jarvie_name` models did poorly
+on real recordings (M2-M4) or have no recorded real-voice result here (M1).
 
 ## Why
 
@@ -31,7 +37,7 @@ mic ─► transport.input ─► [JarvieGate] ─► stt (Deepgram) ─► user
 
 Pieces:
 1. **`NameDetector` interface**: takes ~80 ms chunks of 16 kHz audio and returns a score.
-   - `OnnxNameDetector` runs `jarvie_name.onnx`.
+   - `OnnxNameDetector` runs the name model.
    - `SimulatedNameDetector` fires on a scripted schedule, so tests run without a mic.
 2. **Ring buffer**: holds the last ~1.5 s while CLOSED.
 3. **`JarvieGate`**: a Pipecat `FrameProcessor` that holds the state machine. It re-chunks transport
@@ -66,17 +72,17 @@ The gate shouldn't slow activation:
 ## Open questions
 
 - **Server or edge.** The gate in the server pipeline keeps audio away from Deepgram. On Pipecat
-  Cloud, though, the audio still leaves the room to reach the server. The end goal is the Pi daemon
-  with three modes on one mic:
+  Cloud, though, the audio still leaves the room to reach the server. The end goal is one always-on
+  machine (a PC or a Pi) with three modes on one mic:
   - **OFF**: the stage-1 model listens for "jarvie, wake up".
   - **CLOSED**: the name model listens for "jarvie".
   - **OPEN**: audio streams to the bot.
 
-  Keep the detector behind `NameDetector` so it can move from the server to the Pi.
+  Keep the detector behind `NameDetector` so it can move from the server to that machine.
 - **What the gate blocks.** Silero VAD and smart-turn run in `user_aggregator`, after STT. If the
   gate drops audio frames, they hear nothing while CLOSED, then a 1.5 s burst. That's probably fine,
-  but test it. The alternative is to mute only the audio going to Deepgram (Pipecat's
-  `STTMuteFilter` may work this way; unchecked).
+  but test it. The alternative is to mute only the audio going to Deepgram (Pipecat
+  1.10 no longer has `STTMuteFilter`; its `STTMuteFrame` may work, unchecked).
 - **Recall is the risk.** "jarvie" alone is short and hard to catch without STT. A miss means you're
   ignored. Today Deepgram plus the "Jarvie" keyterm does this job.
 
@@ -94,12 +100,6 @@ two numbers say whether the gate is feasible before anyone builds it:
 
 ## Related decision: the sleep model
 
-A separate `jarvie_sleep` model is probably unnecessary. "jarvie, go to sleep" is only said while
-the bot runs, so Deepgram already hears it (or, with the gate, the name model opens STT because the
-phrase starts with "jarvie"). A transcript match on sleep phrases, or an LLM tool call, can end the
-session; that's bot work for another branch. If the sleep model is kept, `RECORDING_GUIDE.md` needs
-fixes:
-- Its "~40 sleep positives" is really ~18: the `sleep-*` prompt sections have 18 lines and
-  session 8 is the only one recording them.
-- All sleep clips are bed/quiet.
-- No other speakers record sleep, so the General table has no sleep data.
+Jarvie uses no sleep model, and none is needed. "Jarvie, go to sleep" is only said while the bot runs, so
+Deepgram already hears it (or, with the gate, the name model opens STT because the phrase starts with
+"jarvie"). `SleepCommand` in `server/jarvie/wake.py` matches the phrases in `SLEEP_PHRASES` and ends the session.

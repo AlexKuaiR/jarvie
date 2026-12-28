@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block body %}
-<p>{% if dry_run %}<span class="pill">DRY RUN</span> Approved emails are scheduled and "sent" to <code>~/jarvie-data/outbox_dry_run.jsonl</code> only. Set <code>CAREER_SEND_ENABLED=1</code> to send from Gmail.
+<p>{% if dry_run %}<span class="pill">DRY RUN</span> Approved emails are scheduled and "sent" to <code>~/jarvie-data/outbox_dry_run.jsonl</code> only. Set <code>CAREER_SEND_ENABLED=1</code> in <code>server/.env</code> to send from Gmail.
 {% else %}<span class="pill bad">LIVE</span> Approved emails send from your Gmail, at most {{ cap }} a day, weekdays 9-5.{% endif %}</p>
 <div class="grid" style="margin-bottom:16px">{% for s, n in counts.items() %}<div class="card"><div class="muted">{{ s }}</div><b>{{ n }}</b></div>{% endfor %}</div>
 

@@ -59,5 +59,7 @@ Serena, and the local Docker smoke test.
 - [Wake-word training](server/training/README.md) before changing audio training or
   evaluation. Keep held-out real recordings and their synthetic variants out of training.
   Verify gate placement and distinguish closing transcription from stopping Pipecat.
+- [Mac wake-word listener](docs/wakeword-mac-listener-plan.md) before changing `server/jarvie/listener.py`,
+  `one_session.py`, or `server/macos/`.
 - `server/bot.py` wires the voice pipeline. `server/jarvie/tools.py` registers core tools.
   `server/jarvie/worker.py` runs background jobs. `server/jarvie/dashboard.py` serves the dashboard.

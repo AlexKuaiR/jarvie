@@ -2,7 +2,7 @@
 
 Only emails you approved on the dashboard are ever sent. Sending is a dry run (nothing
 leaves your machine; would-be sends are written to ~/jarvie-data/outbox_dry_run.jsonl)
-until CAREER_SEND_ENABLED=1 is set, and then goes out from your own Gmail.
+until server/.env has CAREER_SEND_ENABLED=1, and then goes out from your own Gmail.
 
 Approved emails get send times spread over weekday business hours, at most
 CAREER_DAILY_SEND_CAP per day (default 15), 20-60 minutes apart, so a batch doesn't
@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from email.mime.text import MIMEText
 from typing import Protocol
 
+from dotenv import dotenv_values
 from google_auth_httplib2 import AuthorizedHttp
 from loguru import logger
 
@@ -185,8 +186,19 @@ def classify_thread(thread: dict, me: str) -> str | None:
     return None
 
 
+def sending_enabled() -> bool:
+    """Whether server/.env turns real sending on right now.
+
+    Reads the file, not the environment: a process keeps the values it started with, so the
+    dashboard and a running worker could otherwise disagree about whether mail is real.
+    """
+    if os.getenv("PYTHON_DOTENV_DISABLED"):  # isolated runs must never send
+        return False
+    return dotenv_values(config.ENV_FILE).get("CAREER_SEND_ENABLED") == "1"
+
+
 def default_mailer() -> Mailer:
-    if os.getenv("CAREER_SEND_ENABLED") == "1":
+    if sending_enabled():
         return GmailMailer()
     return DryRunMailer()
 

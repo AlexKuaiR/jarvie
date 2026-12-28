@@ -2,25 +2,38 @@
 
 An ambient voice assistant for a dorm room, built on [Pipecat](https://github.com/pipecat-ai/pipecat).
 
-Today Jarvie handles voice conversations, calendar queries, and academic deadlines. The roadmap
-includes a **literature graph** built from your Zotero library and its citations.
+Today Jarvie handles voice conversations, your calendar and tasks, memory, paper search, and
+internship search and outreach. The roadmap includes a **literature graph** built from your Zotero
+library and its citations.
 
 > **Note:** while the bot is running, say **"Jarvie"** to talk to it ("Jarvis" deliberately doesn't
-> work), or **"Jarvie, go to sleep"** or **"Jarvie, that's all"** to end the conversation. On a Mac, a menu bar button can start
-> it when you say "Jarvie, wake up"; see [the listener](docs/wakeword-mac-listener-plan.md).
+> work), or **"Jarvie, go to sleep"** or **"Jarvie, that's all"** to end the conversation. On a Mac, a
+> menu bar button can start it when you say "Jarvie, wake up"; see
+> [the listener](docs/wakeword-mac-listener-plan.md).
 
 ## What works today
 
 - **Voice conversation** with a spoken wake word ("Jarvie"). Deepgram speech-to-text → OpenAI
   (`gpt-4.1` by default) → Cartesia text-to-speech, with Silero voice-activity detection and
   Pipecat's local smart-turn model deciding when you've finished speaking.
-- **Calendar**: "What do I have tomorrow?" reads your Google Calendar (read-only).
-- **Deadlines**: tell Jarvie about exams, assignments and applications and it tracks them in a
-  local SQLite database. You can add, list, update, complete and mute them by voice.
-- **Startup briefing**: when you connect, Jarvie mentions the most urgent deadlines due this week.
-  Say "got it" to mute one for 3 days. Anything due today or tomorrow is always mentioned, even if
-  muted.
-- **Daily briefing** combines Google Calendar events, personal deadlines, deadlines for postings
+- **Wake word (Mac)**: with the menu bar button on, "Jarvie, wake up" starts a conversation and
+  "Jarvie, go to sleep" or "Jarvie, that's all" ends it. A local model listens; Deepgram confirms the
+  phrase from the last 3 seconds before anything starts.
+- **Calendar**: "What do I have tomorrow?" reads your Google Calendar. Jarvie can also check when
+  you're free and create, change or delete events, but only after reading the change back and hearing
+  you say yes. It never invites or emails anyone.
+- **Tasks and deadlines**: tell Jarvie about exams, assignments, applications and to-dos, including
+  repeating ones and subtasks, and it tracks them in a local SQLite database. You can add, list,
+  update, complete, mute and cancel them by voice.
+- **Papers and notes**: find papers through Semantic Scholar, save them with notes, and keep
+  development notes for this project.
+- **Career and outreach**: search internship postings, track applications, find contacts and draft
+  emails. Drafts need your approval, and sending is a dry run by default. See
+  [Career pipeline](server/jarvie/career/CAREER_PIPELINE.md).
+- **Startup briefing**: when you connect, Jarvie mentions up to two of the most urgent deadlines,
+  overdue or due this week. Say "got it" to mute one for 3 days. Muting doesn't hide anything overdue
+  or due today or tomorrow.
+- **Daily briefing** combines Google Calendar events, tasks, deadlines for postings
   marked interested, and recent background jobs. Ask Jarvie for your daily briefing or open
   **Agenda** at `http://localhost:7861/agenda` in the local dashboard.
 - **Memory across sessions**: say "remember…" and Jarvie saves a short summary in the local
@@ -35,13 +48,13 @@ includes a **literature graph** built from your Zotero library and its citations
 ### Planned features
 - **Literature graph**: your local Zotero library (SQLite) plus Semantic Scholar citations, so you
   can ask about papers, authors and what cites what.
-- **Raspberry Pi edge device**: an always-on local wake-word detector with speaker identification,
-  so only your voice wakes Jarvie and no audio leaves the room until it does. Also a GPIO-driven
+- **Always-on machine**: move the wake-word listener and bot from the Mac to a PC or Raspberry Pi,
+  and add speaker identification so only your voice wakes Jarvie. Also a GPIO-driven
   silent alarm (e.g. light or vibration instead of sound, so a roommate isn't woken).
 
 ### Scalable tool selection (two-stage tool retrieval)
 Today every tool's full description (its docstring and argument schema) is sent to the LLM on every
-turn, roughly 1,500 tokens for the current ten tools. That cost grows linearly with each feature added, and a
+turn, roughly 10,000 tokens for the current 49 tools. That cost grows linearly with each feature added, and a
 long tool list also makes it harder for the model to pick the right one. The plan is a
 **retrieve-then-select** pipeline, so the LLM only sees the tools relevant to what was just said:
 
@@ -102,21 +115,34 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11+.
    | `OPENAI_MODEL` | optional, defaults to `gpt-4.1` |
    | `CARTESIA_API_KEY` | text-to-speech |
    | `CARTESIA_VOICE_ID` | optional, picks the voice |
+   | `DAILY_API_KEY` | only for `--transport daily` |
 
    Values in `server/.env` override variables already set in your shell.
 
 3. **Connect Google Calendar**: create an OAuth client ("Desktop app") in Google Cloud with the
-   Calendar API enabled, and save its JSON as `~/jarvie-data/credentials.json`. The first calendar
-   request opens a browser to sign in; the token is saved to `~/jarvie-data/token.json`.
+   Calendar API enabled, and save its JSON as `~/jarvie-data/credentials.json`. Then run
+   `uv run python -m jarvie.calendar --authorize` from `server/` to sign in and allow event changes.
+   The token is saved to `~/jarvie-data/token.json`. Restart a running bot or dashboard afterwards.
 
 4. **Run the bot**
    ```bash
    uv run bot.py                     # SmallWebRTC, open the printed local URL
    uv run bot.py --transport daily   # Daily
    ```
-   Say "Jarvie" to start talking.
+   Press Connect. Jarvie greets you and listens right away; after 10 quiet seconds, say "Jarvie" to
+   talk again. The session ends after 5 minutes without a turn from you or a reply from Jarvie.
 
-Local data (the database of deadlines and memories, and Google credentials) lives in `~/jarvie-data/`, outside the
+5. **Optional, Mac only: start it by voice.** From the repo root:
+   ```bash
+   server/macos/build.sh             # needs Xcode's command line tools and Google Chrome
+   open ~/Applications/Jarvie.app
+   ```
+   Put your keys in `server/.env` for this: the app may not see variables set only in your shell.
+   Click the microphone in the menu bar to switch listening on or off; right-click for the log and
+   Open at Login. The design, limits and checks are in
+   [the listener document](docs/wakeword-mac-listener-plan.md).
+
+Local data (the database of tasks and memories, logs, and Google credentials) lives in `~/jarvie-data/`, outside the
 repo.
 
 For contributor checks, Docker, and Serena, see [Local development setup](docs/development.md).
@@ -126,7 +152,7 @@ To start the local dashboard, run `uv run python -m jarvie.dashboard` from `serv
 ## Usage bars
 
 The voice client (`http://localhost:7860/client`) has a **Usage** button in the bottom-left corner.
-Click it for one bar per service, click a row for details, and use **Refresh** to re-check. Nothing
+Click it for a row per service (Claude Code and Codex get one per limit window), click a row for details, and use **Refresh** to re-check. Nothing
 here calls a model, so it spends no tokens. Readings are cached for 5 minutes, and only fetched
 while the page is open.
 
@@ -156,36 +182,45 @@ To check memory behavior against the real model without speech services, run
 `uv run python -m jarvie.memory.live_eval` from `server/`. It calls OpenAI with your key and uses
 throwaway databases; it isn't part of pytest.
 
-`CLAUDE.md` holds the project conventions for working on this repo with Claude Code.
+`AGENTS.md` holds the project conventions for coding agents; `CLAUDE.md` imports it.
 
 ## Project structure
 
 ```
 .
-├── CLAUDE.md                # Conventions for Claude Code
+├── AGENTS.md, CLAUDE.md     # Conventions for coding agents
 ├── .claude/settings.json    # Claude Code permissions and hooks
+├── docs/                    # Development setup, wake-word design and plans
 └── server/
     ├── bot.py               # Pipecat voice pipeline (entry point)
     ├── jarvie/
-    │   ├── calendar.py      # Google Calendar access
-    │   ├── deadlines.py     # Deadline tracking (add/list/update/mute/complete)
+    │   ├── listener.py      # Wake-word listener: "jarvie, wake up" starts bot.py
+    │   ├── wake_phrases.py  # Wake and sleep phrases, and transcript matching
+    │   ├── calendar.py      # Google Calendar reads and confirmed changes
+    │   ├── tasks/           # Task store, voice tools, dashboard pages
+    │   ├── career/, outreach/   # Internship search; contacts and emails
+    │   ├── worker.py        # Background jobs (searches, drafting, sending)
+    │   ├── dashboard.py     # Local dashboard, port 7861
+    │   ├── eval/            # Wake-word evaluation
     │   ├── db.py            # SQLite schema and connection
     │   ├── config.py        # Timezone and ~/jarvie-data paths
     │   ├── memory/          # Memory store, voice tools, dashboard page, live eval
     │   ├── usage/           # Usage bars on the voice client page
     │   └── tools.py         # Tools the LLM can call
+    ├── macos/               # Menu bar button for the listener
+    ├── models/live/         # The wake-word model in use
+    ├── training/            # Wake-word recording and training
     ├── tests/               # pytest suite
-    ├── scratch/             # Throwaway experiments, not imported by the bot
+    ├── scratch/             # Local experiments, git-ignored
     ├── pyproject.toml, uv.lock
     └── Dockerfile, pcc-deploy.toml   # Pipecat Cloud deploy config
 ```
 
 ## Deploying to Pipecat Cloud
 
-The project includes Pipecat Cloud config, but it isn't deployable as-is: the `Dockerfile` copies
-only `bot.py` (not `jarvie/`), and the calendar needs files from `~/jarvie-data/`, which won't exist
-in the container. See the
-[Pipecat Cloud docs](https://docs.pipecat.ai/deployment/pipecat-cloud/introduction) once those are
+The project includes Pipecat Cloud config, but it isn't deployable as-is: the database, calendar token
+and career profile live in `~/jarvie-data/`, which won't exist in the container. See the
+[Pipecat Cloud docs](https://docs.pipecat.ai/deployment/pipecat-cloud/introduction) once that is
 sorted out.
 
 ## Learn more

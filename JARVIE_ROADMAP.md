@@ -6,7 +6,7 @@ Evolve Jarvie from a real-time voice assistant into a proactive personal agent t
 
 ## Starting point
 
-Jarvie already has a voice pipeline, wake-word recognition, read-only calendar access, deadline management, startup briefings, paper search and storage, career and outreach agents, background workers, persistent storage, and a web dashboard. Local wake-word improvements, literature graph expansion, and dynamic tool retrieval are existing development directions.
+Jarvie already has a voice pipeline, a local wake-word listener on the Mac, cross-session memory, calendar reads and confirmed changes, task and deadline management, startup and daily briefings, paper search and storage, career and outreach agents, background workers, persistent storage, and a web dashboard. Further wake-word improvements, literature graph expansion, and dynamic tool retrieval are existing development directions.
 
 This baseline is based on the repository audit, not runtime verification. Before starting, inspect the current code and development notes, identify completed or overlapping functionality, and extend existing systems rather than rebuilding them.
 
@@ -14,10 +14,12 @@ This baseline is based on the repository audit, not runtime verification. Before
 
 ### P0 — Personal assistant fundamentals (build first)
 
+**Status, 2026-12-27:** items 1 and 2 are built; their live field tests are not recorded as complete here. A daily briefing exists on request. Item 3 isn't built. Items 4 and 5 are partly built: web search and email drafts exist only for career and outreach, and background jobs are visible on the dashboard.
+
 | Order | Feature | Expected functionality |
 |---|---|---|
 | 1 | Unified personal memory | Remember preferences, facts, people, decisions, and ongoing work across sessions. Recall relevant context automatically; allow inspection, correction, and deletion. |
-| 2 | Calendar and task management | Create and modify events, detect conflicts, manage recurring tasks, subtasks, priorities, deadlines, and completion status. Unify with existing deadline tools. |
+| 2 | Calendar and task management | Create and modify events, detect conflicts, manage recurring tasks, subtasks, priorities, deadlines, and completion status. Deadlines are part of tasks. |
 | 3 | Reminders, alarms, and timers | Support one-time, recurring, and contextual reminders; deliver them reliably even when no conversation is active. |
 | 4 | General web and email assistance | Search current information with sources; summarize emails, identify action items, and draft replies. Require approval for sending messages by default. |
 | 5 | Proactive automation | Support scheduled and event-triggered workflows, morning/evening briefings, monitoring, notifications, and background tasks with visible status. |
@@ -80,8 +82,8 @@ Complete in this order before expanding into new standalone agents:
 5. **Unified daily briefing:** combine calendar, tasks, reminders, and background-agent results into one useful morning and evening experience.
 
 Development notes, paper notes, and outreach contact facts belong to their existing features.
-Older SQLite databases can contain a legacy `facts` table. The persistent memory build should
-account for that table and preserve its data during migration.
+Older SQLite databases can contain a legacy `facts` table. Persistent memory leaves it
+untouched; removing it is a separate step, after the memory field tests pass.
 
 After this batch, prioritize desktop/workspace control and the projector display, then adaptive scheduling. Do not delay the core assistant while developing experimental models.
 

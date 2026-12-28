@@ -2,7 +2,7 @@
 # when run from the repo root.
 import pytest
 
-from jarvie import db
+from jarvie import config, db
 
 
 @pytest.fixture
@@ -42,3 +42,4 @@ def no_real_worker_autostart(monkeypatch):
 def no_real_dotenv(monkeypatch):
     """Tests must never load server/.env (live credentials, worker autostart)."""
     monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **kw: False)
+    monkeypatch.setattr(config, "ENV_FILE", config.ENV_FILE.with_name("no-env-in-tests"))

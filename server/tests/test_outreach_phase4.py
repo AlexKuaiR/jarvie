@@ -13,7 +13,7 @@ from google_auth_httplib2 import AuthorizedHttp
 from googleapiclient.http import HttpRequest
 from httplib2 import Response
 
-from jarvie import jobs, worker
+from jarvie import config, jobs, worker
 from jarvie.config import TZ
 from jarvie.dashboard import create_app
 from jarvie.llm import ClaudeWriter, write_many
@@ -660,11 +660,31 @@ def test_classify_thread():
     )
 
 
-def test_default_mailer_is_dry_run_unless_enabled(monkeypatch):
-    monkeypatch.delenv("CAREER_SEND_ENABLED", raising=False)
-    assert sender.default_mailer().dry_run is True
-    monkeypatch.setenv("CAREER_SEND_ENABLED", "1")
-    assert isinstance(sender.default_mailer(), sender.GmailMailer)
+def test_sending_switch_follows_the_env_file_not_the_environment(tmp_path, monkeypatch):
+    env_file = tmp_path / "settings.env"
+    monkeypatch.setattr(config, "ENV_FILE", env_file)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    web = TestClient(create_app(), base_url="http://localhost:7861")
+    ctx = worker.WorkerContext()  # one running worker sees every change
+
+    def live():
+        is_live = not ctx.get_mailer().dry_run
+        assert ("LIVE</span>" in web.get("/outreach").text) == is_live  # the label agrees
+        return is_live
+
+    monkeypatch.setenv("CAREER_SEND_ENABLED", "1")  # left over from an older process
+    assert not live()  # no file
+    env_file.write_text("CAREER_SEND_ENABLED=1\n")
+    assert live()
+    env_file.write_text("CAREER_SEND_ENABLED=0\n")
+    assert not live()
+    env_file.write_text("OTHER=1\n")  # line deleted
+    assert not live()
+    env_file.write_text("CAREER_SEND_ENABLED=1\n")
+    monkeypatch.setenv("CAREER_SEND_ENABLED", "0")
+    assert live()
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    assert not live()
 
 
 def test_worker_tick_schedules_and_sends():
@@ -686,8 +706,7 @@ def test_draft_emails_tool():
     assert "error" in call(outreach_tools.draft_emails, contact_ids=[cid], purpose="spam")
 
 
-def test_outreach_page_edit_approve_reject(monkeypatch):
-    monkeypatch.delenv("CAREER_SEND_ENABLED", raising=False)
+def test_outreach_page_edit_approve_reject():
     web = TestClient(create_app(), base_url="http://localhost:7861")
     a = messages.add_draft(dana(), "Original", good_body())
     b = messages.add_draft(dana(name="Bo Chen", email="bo@acme.bio"), "Other", good_body())

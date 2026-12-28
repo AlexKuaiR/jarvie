@@ -1,7 +1,7 @@
 # Plan: "Jarvie, wake up" on this Mac, with an on/off switch
 
-Written 2026-12-27. Status: **built 2026-12-27, not yet tried with a real microphone and conversation.** This is the detailed design for stage 3 of
-[wakeword-v2-plan.md](wakeword-v2-plan.md), and it replaces that section.
+Written 2026-12-27. Status: **built and in use on the Mac.** This is stage 3 of
+[wakeword-v2-plan.md](wakeword-v2-plan.md). False wakes over several days, and a fresh test set, are still to be checked.
 
 ## Outcome
 
@@ -45,7 +45,7 @@ The listener also stays quiet whenever something is already using port 7860, so 
 plan missed this. Pipecat can use the Mac's microphone directly, but its local transport has no echo cancellation, so
 Jarvie would hear its own voice through the speakers. The browser handles that, so we keep it and automate the click.
 
-The page opens in a separate Chrome profile, in its own small window. This gives it a remembered microphone permission,
+The page opens in a separate Chrome profile, in its own app window. This gives it a remembered microphone permission,
 lets us close it without touching your normal tabs, and allows the flag that lets a page play sound without a click.
 
 ## Decisions
@@ -67,12 +67,22 @@ lets us close it without touching your normal tabs, and allows the flag that let
 | `server/jarvie/listener.py` | Microphone, model, transcript check, and running one conversation |
 | `server/jarvie/one_session.py` | Makes `bot.py` exit after one conversation, or after 60 seconds if no page connects. Only when the listener started it. |
 | `server/jarvie/wake_phrases.py` | Transcript matching and the Deepgram call, moved from `eval/gating.py`, plus the sleep phrases |
-| `server/jarvie/wake.py`, `server/bot.py` | "Jarvie, go to sleep" (or "sleep now", "that's all", "that's all for now") says goodbye and ends the session |
-| `server/bot.py` | The 5-minute idle timeout now counts only Jarvie speaking or a turn you start. Before, any voice in the room kept the session open. |
+| `server/jarvie/wake.py`, `server/bot.py` | "Jarvie, go to sleep" (or "sleep now", "that's all" or "that is all", with or without "for now") says goodbye and ends the session |
+| `server/bot.py` | The 5-minute idle timeout counts only Jarvie speaking or a user turn. While Jarvie is awake, any voice in the room can still start a turn; after 10 quiet seconds, only its name does. |
+| `server/jarvie/eval/listener_eval.py` | Tries several thresholds on your recordings through the listener's own code |
 | `server/jarvie/usage/static/widget.js` | Presses Connect on `/client/?wake=1` |
 | `server/models/live/jarvie_wake_up.onnx` | The model. Its own folder, because `compare_models.ipynb` loads every `models/jarvie_wake*.onnx` and 0.3.0 can't read this one. |
 
 Two of these affect every session, including ones you start by hand: the sleep phrase and the idle timeout.
+
+## Known limits
+
+- **"Go to sleep" without the name doesn't end the session.** The language model may still answer as if it did.
+- **A pause after "Jarvie"** can split the sentence in the transcript, and the command is then missed.
+- **Quiet speech at the desk** wakes it about 12 times in 20, and a lower threshold doesn't help.
+- **Continuous speech in the room**, such as a TV, can keep Jarvie awake and the session open, because it never gets
+  its 10 quiet seconds.
+- **After changing `THRESHOLD`**, click the button off and on; a running listener keeps the old value.
 
 ## To check on the Mac
 
@@ -98,7 +108,7 @@ Avoid a Bluetooth headset as the system input: keeping its microphone open usual
 
 Nothing is built for this now. Two boundaries keep the move cheap:
 
-- **Portable:** the model, buffer, transcript check and main loop use only Python, `sounddevice` and `onnxruntime`.
+- **Portable:** the model, buffer, transcript check and main loop use only cross-platform Python packages.
 - **Mac-only:** the menu bar app, and the "macOS only" functions in `listener.py` (wake sound, opening and closing Chrome).
   Replace them on the PC with its own startup service and browser command.
 
@@ -107,8 +117,8 @@ If it is plugged into the PC, everything moves together. If you still talk to th
 on the Mac and have it open the PC's page instead. That needs HTTPS, because browsers block the microphone on
 plain `http://` pages from another machine, and a login, because the bot's page has none.
 
-## Before relying on it
+## Still open
 
-The fresh test set in stage 0 of the v2 plan is still listed as open. Finish it before
-leaving the switch on by default; the listener works with any version 2 model. The weak spot so far is quiet speech at the
-desk: 14 of 20 caught, at a threshold of 0.5.
+Record the fresh test set described in stage 0 of the v2 plan, then run
+`uv run python -m jarvie.eval.listener_eval --test` once from `server/` to confirm the 0.4 threshold, which was
+chosen on training-session takes.

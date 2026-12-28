@@ -20,7 +20,9 @@ log at `~/jarvie-data/logs/worker.log` usually says why.
 - Each email lookup uses one Hunter credit (the free plan gives 25 a month).
 - Nothing is ever submitted to an employer.
 - Nothing is emailed unless you finish Part E, which sends only to you and one
-  friend who has agreed to it.
+  friend who has agreed to it. Part E turns on sending for *everything* approved or
+  scheduled, so do its cancel step first.
+- Jarvie never says job ids aloud. Where you need one, look on the Jobs tab.
 
 ---
 
@@ -29,15 +31,16 @@ log at `~/jarvie-data/logs/worker.log` usually says why.
 - [ ] **A1. A quick search with no AI.** Say: "Jarvie, find me paid software engineering
   internships for Summer 2027." When it asks about searching beyond the job boards and
   AI scoring, answer "no" and "none".
-  - Expect: it reads back your answers. When you say "go", it says it's queued *and
-    gives a job id*. If it says "starting" without a job id, that's the old bug again.
+  - Expect: it reads back your answers. When you say "go", it says it's queued.
+    If no job appears on the Jobs tab, that's the old bug again.
   - Check: on the Jobs tab, `discover_postings` goes queued, then running, then done
     in about a minute. The worker log shows "worker started", and new postings
     appear on the Postings tab.
-- [ ] **A2. A search with AI scoring.** Say: "Find me two machine learning research
+- [ ] **A2. A search with AI scoring.** Say: "Find me three machine learning research
   internships, search beyond the boards, and score the top three."
   - Expect: it asks only what you didn't already say, and the job takes a few minutes.
-  - Check: on the Postings tab, three postings have a fit score and a reason.
+  - Check: on the Postings tab, three postings from the job boards have a fit score
+    and a reason, plus up to three more from the web.
 - [ ] **A3. Corrections mid-brief.** Start a search. Say "Fields are biotech", then
   "actually make that machine learning and biotech". Then "skip Merck and Johnson and
   Johnson", then "include big companies like Eli Lilly".
@@ -49,12 +52,12 @@ log at `~/jarvie-data/logs/worker.log` usually says why.
   - Expect: it continues the same brief instead of opening a second one. The
     Searches tab shows one brief, last answered by text.
 - [ ] **A5. Finding a posting by spoken words.** Say "What's the status of the NVIDIA
-  Ignite SWE one?", then "Mark the Datacor one as not interested."
+  Ignite SWE one?", then "Mark the Datacor one as withdrawn."
   - Expect: it finds each one the first time, even if speech-to-text mishears "SWE".
     If two postings match, it asks which.
 - [ ] **A6. Adding a posting from pasted text.** Paste a posting's full text into the
   text box: "add this posting: <text>".
-  - Expect: a job id. A minute later, "did that save?" gives the posting's name.
+  - Expect: it says it's queued. A minute later, "did that save?" gives the posting's name.
   - Then try a JavaScript-heavy careers link, like a Workday or NVIDIA page. That job
     should *fail* with a suggestion to paste the text, not show "done".
 - [ ] **A7. Status updates.** Say "I applied to the Klaviyo one", then later "I got
@@ -94,11 +97,11 @@ Drafting never sends anything.
   second address or your Berkeley email as the contact.
 - [ ] **C3. Draft by voice:** "Draft coffee chat emails to Sam and me, using my ML
   resume."
-  - Expect: a job id. The draft job finishes in about a minute, and drafts appear on
+  - Expect: it says it's queued. The draft job finishes in about a minute, and drafts appear on
     the Outreach tab with status "drafted".
   - Check: the email's background matches your mle resume.
-- [ ] **C4. Match a resume to each person.** Give one contact the role "Software
-  Engineer" and the other "ML Engineer". Then say "draft emails to both, match the
+- [ ] **C4. Match a resume to each person.** Add two new contacts, one with the role "Software
+  Engineer" and one "ML Engineer" (Sam and you already have drafts, so they'd be skipped). Then say "draft emails to both, match the
   resume to each person."
   - Expect: the software one draws on your swe resume, and the ML one on your mle
     resume.
@@ -108,20 +111,21 @@ Drafting never sends anything.
     Not found should be said plainly, not guessed.
 - [ ] **C6. Edit and approve.** Edit a draft's text on the Outreach tab and save it.
   Don't approve yet; that's Part E.
-- [ ] **C7. Do not contact.** Mark one contact "do not contact", then ask to draft to
+- [ ] **C7. Do not contact.** Add a throwaway contact and mark it "do not contact" (this is
+  permanent, so don't use Sam or yourself), then ask to draft to
   them.
   - Expect: they're skipped, with the reason "do not contact".
 - [ ] **C8. Read a summary:** "What did you write to Sam?"
   - Expect: the gist and points read aloud, not the whole email.
 - [ ] **C9. Rewrite together:** "Make Sam's email shorter and mention we met at the
   career fair."
-  - Expect: it saves "met at the career fair" as a fact about Sam, then gives a
-    rewrite job id. A minute later the Outreach tab shows the new draft, a new
+  - Expect: it saves "met at the career fair" as a fact about Sam, then says the
+    rewrite is queued. A minute later the Outreach tab shows the new draft, a new
     summary, and "2 versions" (or more), with "Use this version" on older ones.
   - Edit the draft by hand first, then ask for a rewrite: your edit should survive.
 - [ ] **C10. A rewrite can't invent things.** Ask "say I loved her podcast" for
   someone with no podcast stored.
-  - Expect: the rewrite is not used, with the reason shown on the Outreach tab, and
+  - Expect: either the rewrite leaves the podcast out, or it is not used, with the reason shown on the Outreach tab, and
     the draft unchanged.
 
 ## D. The apply assistant (fills the form, never submits)
@@ -150,11 +154,11 @@ assistant supports. Filling a form without submitting sends the company nothing.
   - Expect: the upload is the qr PDF. Set it back afterwards.
 - [ ] **D4. It refuses what it should.** Run it on a Workday or Handshake posting, if
   you have one saved.
-  - Expect: a clear refusal and no browser.
+  - Expect: it stops with an error that says why. A browser window opens briefly first.
 
 ## E. Sending emails for real (to you and one willing friend only)
 
-Do this on a weekday between 9 and 5 (your time). Emails sent outside that window wait
+Do this on a weekday between 9 and 5 Pacific time. Emails sent outside that window wait
 until the next window opens.
 
 - [ ] **E1. Dry run first.** Approve your own draft from C2/C3 on the Outreach tab.
@@ -164,11 +168,14 @@ until the next window opens.
   - The worker stays running while an email is waiting; you don't have to keep the
     bot open.
 - [ ] **E2. Turn on real sending.**
+  - **First, on the Outreach tab, cancel every approved or scheduled email that isn't to
+    you or your friend.** Live mode sends all of them.
   - Sign in to Gmail once: `.venv/bin/python -m jarvie.outreach.sender --auth`. A
     browser opens; it should print "Signed in as <you>".
-  - Add `CAREER_SEND_ENABLED=1` to `server/.env`. Wait until the worker has stopped
-    (the log says "worker stopped"); the next one reads the new setting.
-- [ ] **E3. Send to yourself.** Draft and approve an email to your own second address.
+  - Add `CAREER_SEND_ENABLED=1` to `server/.env`. It applies within seconds, with no
+    restart. Check: reload the Outreach tab; the label now says LIVE.
+- [ ] **E3. Send to yourself.** Draft and approve an email to an address of yours that E1
+  didn't use: a contact with a sent email, even a dry run, can't get a new draft.
   - Expect: it arrives from your Gmail at the scheduled time. The Outreach tab says
     sent.
 - [ ] **E4. A reply is noticed.** Send one to the friend who agreed and ask them to
@@ -176,10 +183,11 @@ until the next window opens.
   - Expect: within about 10 minutes of their reply (while the worker runs), the
     email shows "replied". Replies are only checked while the worker is running, so
     queue any job to wake it if needed.
-- [ ] **E5. Spacing.** Approve two at once.
+- [ ] **E5. Spacing.** Approve two at once, to two contacts with no sent email.
   - Expect: the second one is scheduled 20–60 minutes after the first.
-- [ ] **E6. Turn sending back off** afterwards if you want: remove
-  `CAREER_SEND_ENABLED=1`.
+- [ ] **E6. Turn sending back off.** Cancel any email still waiting, then set
+  `CAREER_SEND_ENABLED=0` in `server/.env` or delete the line. No restart needed.
+  - Check: the Outreach tab says DRY RUN. Approve a test draft to your own address. It should land in `outbox_dry_run.jsonl`, not an inbox.
 
 ## F. Doing other things while a career job runs
 
@@ -196,7 +204,7 @@ in Terminal 3. Then, while it says "running":
     far are listed.
 - [ ] **F3. Email lookups queue behind the search.** Say "Find the email for <a
   contact>."
-  - Expect: you get a job id right away and the status says "queued". The worker runs
+  - Expect: it says right away that it's queued, and the status says "queued". The worker runs
     one job at a time, so the lookup starts after the search finishes, then takes a
     few seconds. Jarvie should say it's waiting, not that it failed.
 - [ ] **F4. A second search while one runs.** Start another small search (A1 style).
