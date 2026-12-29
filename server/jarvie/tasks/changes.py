@@ -174,7 +174,10 @@ def _validate(
         if "title" not in fields or start is None or end is None:
             raise ValueError("a create needs a title, start and end")
         if start < now:
-            raise ValueError("a new event can't start in the past")
+            raise ValueError(
+                f"a new event can't start in the past; today is {now:%A, %Y-%m-%d}, "
+                "so check the date and year"
+            )
         return None if "recurrence" not in fields else parse_rule(fields["recurrence"])
     if not event_id:
         raise ValueError(f"an {action} needs an event_id")

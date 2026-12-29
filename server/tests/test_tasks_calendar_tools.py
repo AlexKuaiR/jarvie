@@ -132,6 +132,13 @@ def test_pipecat_logs_never_quote_a_tool_call(logged):
     assert not [line for line in logged if "biopsy" in line]
 
 
+def test_moving_an_event_to_the_wrong_year_is_refused(monkeypatch, tmp_path):
+    setup_calendar(monkeypatch, tmp_path, events=[timed("study", at(15), at(17))])
+    last_year = (datetime.now(TZ).date() - timedelta(days=360)).isoformat()
+    result = run(propose_event_change, action="update", event_id="study", date=last_year)
+    assert "check the year" in result["error"] and changes.recent() == []
+
+
 def test_confirm_needs_a_new_user_turn_then_applies(monkeypatch, tmp_path):
     fake = setup_calendar(monkeypatch, tmp_path)
     context = LLMContext()

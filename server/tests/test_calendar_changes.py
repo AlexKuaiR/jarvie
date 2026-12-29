@@ -91,6 +91,13 @@ def test_propose_rejects_bad_input_before_any_call_or_write(fake, action, kwargs
     assert fake.calls == [] and rows() == []
 
 
+def test_a_past_create_error_gives_today_so_the_year_can_be_corrected(fake):
+    with pytest.raises(
+        ValueError, match="today is Thursday, 2099-01-15, so check the date and year"
+    ):
+        propose_create(start=at(7), end=at(8))
+
+
 def test_propose_without_write_scope_refuses_before_any_call_or_write(tmp_path, monkeypatch):
     fake = setup_calendar(monkeypatch, tmp_path, READONLY, [timed("lab", at(11), at(12))])
     with pytest.raises(CalendarNotAuthorized, match="--authorize"):

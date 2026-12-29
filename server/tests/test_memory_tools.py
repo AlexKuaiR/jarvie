@@ -1,6 +1,7 @@
 import asyncio
 import re
 import threading
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -268,6 +269,18 @@ def test_unknown_id():
     assert call(forget_memory, greeted(), id=99)["forgotten"] is False
 
 
+def test_prompt_spells_out_the_next_seven_days_across_new_year():
+    import bot  # safe: conftest stubs load_dotenv, so no .env is read
+
+    text = bot.system_instruction(date(2026, 12, 27))
+    assert "Today is Sunday, December 27, 2026 (2026-12-27). " in text
+    assert (
+        "The next seven days are Monday 2026-12-28, Tuesday 2026-12-29, "
+        "Wednesday 2026-12-30, Thursday 2026-12-31, Friday 2027-01-01, "
+        "Saturday 2027-01-02, Sunday 2027-01-03. "
+    ) in text
+
+
 def test_bot_registers_tools_and_guidance():
     source = (Path(__file__).parents[1] / "bot.py").read_text()
     assert "*MEMORY_TOOLS" in source
@@ -275,7 +288,7 @@ def test_bot_registers_tools_and_guidance():
     import bot  # safe: conftest stubs load_dotenv, so no .env is read
 
     assert "system_instruction=system_instruction(today)" in source
-    text = bot.system_instruction("Monday, January 5, 2026")
+    text = bot.system_instruction(date(2026, 1, 5))
     assert "say the saved summary in one short line" in text
     # A field test read "Remember how I liked…" as a save and denied having past sessions.
     assert "call recall_memory before asking them to repeat it" in text

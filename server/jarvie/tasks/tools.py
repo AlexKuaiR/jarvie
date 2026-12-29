@@ -15,6 +15,8 @@ from .recurrence import describe, parse_rule
 from .store import OpenSubtasks, Task, TaskError, TaskNotFound
 
 UNDATED_LIMIT = 5
+# Older than this is taken for a wrong year; recently overdue work is still accepted.
+MAX_DAYS_PAST = 180
 _WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 # These Pipecat modules log tool arguments, the whole context, and spoken text, any of which
@@ -86,6 +88,13 @@ def repeat_rule(
     return parse_rule(rule)
 
 
+def _check_year(day: str | None) -> None:
+    """Reject a date so old that the model probably picked the wrong year."""
+    today = datetime.now(TZ).date()
+    if day and (today - date.fromisoformat(day)).days > MAX_DAYS_PAST:
+        raise ValueError(f"{day} is long past; today is {today:%A, %Y-%m-%d}, so check the year")
+
+
 async def _reply_error(params: FunctionCallParams, exc: Exception, **extra) -> None:
     message = "not found" if isinstance(exc, TaskNotFound) else str(exc)
     await params.result_callback({**extra, "error": message})
@@ -152,9 +161,10 @@ async def add_task(
 
     Resolve relative dates yourself from today's date in the system message. If the
     user corrects themselves, act on their final wording. If the date is vague, such
-    as "sometime next week", ask; never guess. A task with no date is fine: leave
-    due_date empty. Only fill optional fields the user mentioned. Use priority 1 only
-    when the user signals urgency.
+    as "sometime next week", ask first and don't add the task until they answer; never
+    guess. Leave due_date empty only when they give no date or say it doesn't matter.
+    Only fill optional fields the user mentioned. Use priority 1 only when the user
+    signals urgency.
 
     Recurring tasks do not send reminders yet, so never promise a notification. The
     task shows up when the user asks or at the start of a session. After adding, read
@@ -183,6 +193,7 @@ async def add_task(
         prep_hours_needed: The user's estimate of study hours needed.
     """
     try:
+        _check_year(due_date)
         task_id = store.add(
             title,
             kind=kind,
@@ -266,6 +277,7 @@ async def update_task(
         if v is not None
     }
     try:
+        _check_year(due_date)
         rule = repeat_rule(repeat, every, weekdays, day_of_month)
         task = store.get(item_id)
         if rule is not None and (task.series_id is None or task.status != "open"):
@@ -377,6 +389,7 @@ def _propose(
     scope: str,
     location: str | None,
 ) -> changes.Change:
+    _check_year(day)
     new_day = date.fromisoformat(day) if day else None
     clock = time.fromisoformat(start_time) if start_time else None
     length = None if duration_minutes is None else timedelta(minutes=duration_minutes)

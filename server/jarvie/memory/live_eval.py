@@ -37,7 +37,7 @@ MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1")
 EVAL_TOOLS = [*MEMORY_TOOLS, start_brief]
 TOOLS = OpenAILLMAdapter().to_provider_tools_format(LLMContext(messages=[], tools=EVAL_TOOLS).tools)
 BY_NAME = {f.__name__: f for f in EVAL_TOOLS}
-PROMPT = bot.system_instruction(datetime.now(bot.TZ).strftime("%A, %B %d, %Y"))
+PROMPT = bot.system_instruction(datetime.now(bot.TZ).date())
 
 TEA = "Favorite drink at Taiwanese Professional Tea is the rose petal milk tea"
 OAT = "Likes oat milk in coffee"

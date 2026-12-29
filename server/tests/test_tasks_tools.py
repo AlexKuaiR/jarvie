@@ -193,6 +193,16 @@ def test_add_task_bad_input_returns_error_and_writes_nothing(kwargs):
         assert conn.execute("SELECT COUNT(*) FROM task_series").fetchone()[0] == 0
 
 
+def test_a_due_date_in_the_wrong_year_is_refused_but_recent_overdue_is_not():
+    refused = call(add_task, title="Dentist form", due_date=in_days(-360))
+    assert set(refused) == {"error"}
+    assert "check the year" in refused["error"] and in_days(0) in refused["error"]
+    assert task_count() == 0
+    item = call(add_task, title="Essay", due_date=in_days(-180))["task"]["id"]
+    assert "check the year" in call(update_task, item_id=item, due_date=in_days(-181))["error"]
+    assert tasks.get(item).due_date == in_days(-180)
+
+
 def test_add_task_subtask_of_parent_and_repeat_conflict():
     parent = tasks.add("Lab report")
     sub = call(add_task, title="Outline", parent_id=parent)["task"]
