@@ -14,9 +14,10 @@ from googleapiclient.http import HttpRequest
 from httplib2 import Response
 
 from jarvie import config, jobs, worker
+from jarvie.cli_models import SubscriptionLimit
 from jarvie.config import TZ
 from jarvie.dashboard import create_app
-from jarvie.llm import ClaudeWriter, write_many
+from jarvie.llm import ClaudeWriter, LLMError, write_many
 from jarvie.outreach import contacts, messages, sender, writer
 from jarvie.outreach import tools as outreach_tools
 from jarvie.outreach.schema import connect as outreach_db
@@ -142,6 +143,33 @@ def test_contact_with_a_delivery_underway_is_skipped_before_paying_for_a_draft(s
     assert job["result"]["skipped"] == {str(busy): "already has an email in progress"}
     assert len(job["result"]["drafted"]) == 1
     assert len(fake.summary_calls) == len(fake.calls) == 1  # nothing written for busy
+
+
+def failing_retry(error: Exception):
+    """The first contact's draft needs a retry, which raises; the second's is good."""
+    bo = draft(body=good_body().replace("Hi Dana", "Hi Bo"))
+    replies = iter([draft(used=("hobbies",)), bo])
+
+    def make(prompt, schema):
+        if "fix them" in prompt:
+            raise error
+        return next(replies)
+
+    return make
+
+
+def test_model_error_on_a_retry_rejects_that_draft_and_keeps_going():
+    first, second = dana(), dana(name="Bo Chen", email="bo@acme.bio")
+    job, _ = run_draft_job(failing_retry(LLMError("codex took too long")), [first, second])
+    assert job["status"] == "done", job["error"]
+    assert job["result"]["rejected"] == {str(first): ["codex took too long"]}
+    assert [m["contact_id"] for m in messages.queue()] == [second]
+
+
+def test_plan_limit_on_a_retry_still_requeues_the_job():
+    ids = [dana(), dana(name="Bo Chen", email="bo@acme.bio")]
+    job, _ = run_draft_job(failing_retry(SubscriptionLimit("plan limit")), ids)
+    assert job["status"] == "queued"
 
 
 def test_posting_link_and_purpose_are_used():

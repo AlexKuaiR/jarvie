@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel, Field
 
 from ..briefs import AUTO_RESUME
+from ..cli_models import SubscriptionLimit
 from ..llm import ClaudeWriter, LLMError, Usage, WriterModel, cached_system, write_many
 from . import contacts, messages
 
@@ -303,7 +304,12 @@ def _checked(writer, prompt, draft, error, contact, sender, spend) -> tuple:
         retry = f"{prompt}\n\nYour previous draft had these problems; fix them:\n- " + "\n- ".join(
             problems
         )
-        draft, usage = writer.write(cached_system(SYSTEM), retry, DraftEmail)
+        try:
+            draft, usage = writer.write(cached_system(SYSTEM), retry, DraftEmail)
+        except SubscriptionLimit:
+            raise  # the worker requeues the job
+        except LLMError as e:
+            return None, [str(e)]
         spend.add(usage)
         problems = check_draft(draft, contact, sender)
     return draft, problems
