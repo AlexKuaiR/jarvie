@@ -1,9 +1,11 @@
 import os
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
 from jarvie import autostart, jobs
+from jarvie.config import TZ
 from jarvie.dashboard import create_app
 
 pytestmark = pytest.mark.usefixtures("temp_db")
@@ -34,6 +36,19 @@ def test_job_finish_fail_and_spend():
     assert jobs.get(bad)["error"] == "rate limited"
     assert jobs.spent_today() == pytest.approx(0.30)
     assert [j["id"] for j in jobs.recent()] == [bad, ok]
+
+
+def test_spend_counts_on_the_day_the_job_finished_not_the_day_it_was_queued(monkeypatch):
+    yesterday = (datetime.now(TZ) - timedelta(days=1)).isoformat()
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "_now", lambda: yesterday)
+        overnight = jobs.enqueue("discover_postings")
+        old = jobs.enqueue("discover_postings")
+        jobs.finish(old, {}, cost_usd=5.0)
+    jobs.claim(overnight)
+    jobs.finish(overnight, {}, cost_usd=0.25)
+
+    assert jobs.spent_today() == pytest.approx(0.25)
 
 
 def test_outreach_kinds_are_independent_of_career():

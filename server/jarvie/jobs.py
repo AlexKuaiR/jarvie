@@ -269,11 +269,17 @@ def for_briefing(limit: int = 5) -> list[dict]:
 
 
 def spent_today() -> float:
-    """Dollars spent on jobs started today, for the daily cost cap."""
+    """Dollars spent on jobs that finished today, for the daily cost cap.
+
+    A retried job has no finish time until it runs again, so its earlier cost counts on
+    the day it was queued.
+    """
     today = datetime.now(TZ).date().isoformat()
     with connect() as conn:
         return conn.execute(
-            "SELECT COALESCE(SUM(cost_usd), 0) FROM jobs WHERE created_at >= ?", (today,)
+            """SELECT COALESCE(SUM(cost_usd), 0) FROM jobs
+               WHERE COALESCE(finished_at, created_at) >= ?""",
+            (today,),
         ).fetchone()[0]
 
 
