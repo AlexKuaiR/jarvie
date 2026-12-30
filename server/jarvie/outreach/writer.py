@@ -228,8 +228,7 @@ def draft_outreach(
         elif not c["email"]:
             skipped[cid] = "no email address"
         elif any(
-            m["contact_id"] == cid and m["status"] in ("drafted", "approved", "scheduled", "sent")
-            for m in messages.queue()
+            m["contact_id"] == cid and m["status"] in messages.ACTIVE for m in messages.queue()
         ):
             skipped[cid] = "already has an email in progress"
         else:

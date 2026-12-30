@@ -19,6 +19,7 @@ from jarvie.dashboard import create_app
 from jarvie.llm import ClaudeWriter, write_many
 from jarvie.outreach import contacts, messages, sender, writer
 from jarvie.outreach import tools as outreach_tools
+from jarvie.outreach.schema import connect as outreach_db
 from jarvie.outreach.writer import DraftEmail, Personalization, Sender, check_draft
 
 pytestmark = pytest.mark.usefixtures("temp_db")
@@ -125,6 +126,22 @@ def test_draft_rejected_after_retry_is_not_queued():
     assert job["result"]["drafted"] == []
     assert "isn't stored" in json.dumps(job["result"]["rejected"])
     assert messages.queue() == []
+
+
+@pytest.mark.parametrize("status", ["sending", "delivery_review"])
+def test_contact_with_a_delivery_underway_is_skipped_before_paying_for_a_draft(status):
+    busy, ok = dana(), dana(name="Bo Chen", email="bo@acme.bio")
+    oid = messages.add_draft(busy, "s", "b")
+    with outreach_db() as conn:
+        conn.execute("UPDATE outreach SET status = ? WHERE id = ?", (status, oid))
+
+    bo = draft(body=good_body().replace("Hi Dana", "Hi Bo"))
+    job, fake = run_draft_job(lambda p, s: draft() if "Recipient: Dana" in p else bo, [busy, ok])
+
+    assert job["status"] == "done", job["error"]
+    assert job["result"]["skipped"] == {str(busy): "already has an email in progress"}
+    assert len(job["result"]["drafted"]) == 1
+    assert len(fake.summary_calls) == len(fake.calls) == 1  # nothing written for busy
 
 
 def test_posting_link_and_purpose_are_used():

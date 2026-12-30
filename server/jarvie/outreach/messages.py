@@ -27,6 +27,8 @@ TRANSITIONS = {
     "bounced": set(),
     "stopped": set(),
 }
+# One email per person may be in these; the unique index in schema.py enforces it.
+ACTIVE = ("drafted", "approved", "scheduled", "sending", "delivery_review", "sent")
 
 
 class OutreachRefused(Exception):
