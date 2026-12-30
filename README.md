@@ -116,6 +116,7 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.11+.
    | `CARTESIA_API_KEY` | text-to-speech |
    | `CARTESIA_VOICE_ID` | optional, picks the voice |
    | `DAILY_API_KEY` | only for `--transport daily` |
+   | `S2_API_KEY` | optional, for paper search; without it you share one Semantic Scholar rate limit with other keyless users |
 
    Values in `server/.env` override variables already set in your shell.
 
@@ -189,7 +190,7 @@ throwaway databases; it isn't part of pytest.
 ```
 .
 ├── AGENTS.md, CLAUDE.md     # Conventions for coding agents
-├── .claude/settings.json    # Claude Code permissions and hooks
+├── .claude/settings.json    # Claude Code permissions and sandbox settings
 ├── docs/                    # Development setup, wake-word design and plans
 └── server/
     ├── bot.py               # Pipecat voice pipeline (entry point)
