@@ -244,7 +244,7 @@ def search(
     """
     if sort not in SORTS:
         raise ValueError(f"sort must be one of {sorted(SORTS)}")
-    expire_past_due()  # one quick query, so every list is up to date without a scheduler
+    expire_past_due()  # may write; keeps every list up to date without a scheduler
     sql = """SELECT postings.*, applications.status, applications.has_coffee_chat
              FROM postings LEFT JOIN applications ON applications.posting_id = postings.id
              WHERE 1 = 1"""

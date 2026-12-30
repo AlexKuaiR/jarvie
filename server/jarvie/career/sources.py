@@ -29,7 +29,7 @@ class RawPosting:
     url: str
     location: str = ""
     text: str = ""  # description as plain text, for filters and the research agent
-    terms: list[str] = field(default_factory=list)  # e.g. ["Summer 2027"] (Simplify only)
+    terms: list[str] = field(default_factory=list)  # e.g. ["Summer 2027"]; ingest fills gaps
     ats: str | None = None
 
 

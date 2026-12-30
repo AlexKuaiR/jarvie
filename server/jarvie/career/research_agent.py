@@ -1,8 +1,9 @@
 """The research agent: reads postings, scores them against your profile, finds more.
 
-It runs in the worker, not the voice bot. Everything it learns reaches the database
-only through save_posting(), whose arguments are validated like any other write, so
-the voice model only ever sees structured, checked results.
+It runs in the worker, not the voice bot. The model saves postings only through
+save_posting(), whose arguments are validated like any other write. Some of its raw text
+still reaches the voice model through job_status: for a URL or pasted posting, up to 500
+characters as the job's "note", or 300 in the "nothing saved" error.
 """
 
 import asyncio

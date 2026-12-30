@@ -1,8 +1,8 @@
 """Cover letters and essays for specific postings, versioned, with unsupported claims flagged.
 
-The writer (Opus 5.5) may research the company on the web, but everything it says
-about you must come from your resume. It lists each claim it made about you; any
-claim whose key words don't appear in your resume is flagged for you to check
+The writer ([models] documents, Claude Opus by default) may research the company on the
+web, but everything it says about you must come from your resume. It lists each claim it
+made about you; any claim whose key words don't appear in your resume is flagged for you to check
 before you use the letter. Nothing here submits anything anywhere.
 """
 

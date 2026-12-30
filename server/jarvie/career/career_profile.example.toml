@@ -1,5 +1,7 @@
 # Copy to ~/jarvie-data/career_profile.toml and fill in. Jarvie reads it on every job, so
-# edits take effect without restarting anything.
+# edits take effect without restarting anything. Except [models]: a running worker keeps the
+# models it has built, so those edits wait for a new one (an auto-started worker exits after
+# about 60 idle seconds).
 
 # Your resumes. Each has a Markdown/plain-text copy the models read (`text`), the PDF the
 # apply assistant uploads (`pdf`), and the fields it's for. Each posting uses the resume
@@ -66,7 +68,7 @@ lever = []
 ashby = []
 simplify = ["SimplifyJobs/Summer2027-Internships"]
 
-# Your details: emails are signed with your name, and the apply assistant (phase 6)
+# Your details: emails are signed with your name, and the apply assistant
 # fills these into application forms. Leave out anything you don't want used.
 [applicant]
 name = "Your Name"

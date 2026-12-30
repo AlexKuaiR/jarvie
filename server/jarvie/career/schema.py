@@ -4,7 +4,7 @@ from ..storage import connect_with, dumps
 
 # Postings and application tracking. People and emails live in jarvie/outreach, which
 # works on its own; an email may point at a posting here, but doesn't have to.
-# List-valued columns (fields, skills, process) are stored as JSON text.
+# List-valued columns (terms, fields, skills, process) are stored as JSON text.
 POSTINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS postings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

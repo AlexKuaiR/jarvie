@@ -1,8 +1,9 @@
 """Hard filters and keyword tagging, applied before any model sees a posting.
 
 These are cheap and deterministic, so they run on every fetched posting; only what
-survives goes on to the (paid) research agent for scoring. Each rule only drops a
-posting when the text clearly says so: an unknown pay or graduation date keeps it.
+survives goes on to the (paid) research agent for scoring. An unknown pay or graduation
+date keeps a posting, but finding no internship word in its title (Simplify listings with
+a term excepted) or no wanted field keyword (companies you asked for excepted) drops it.
 """
 
 import re
@@ -108,7 +109,7 @@ def _has_word(text: str, phrase: str) -> bool:
 
 
 def tag_fields(title: str, text: str) -> list[str]:
-    """Fields a posting looks like, from its title first and then its description."""
+    """Fields a posting looks like, from its title and the start of its description."""
     haystack = f"{title}\n{text[:4000]}"
     return [f for f, words in FIELD_KEYWORDS.items() if any(_has_word(haystack, w) for w in words)]
 

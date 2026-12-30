@@ -55,7 +55,9 @@ Branch `career-pipeline`, cut from `main`. Every phase is its own commit, with t
     through `jarvie/llm.py`, which uses adaptive thinking, the server-side refusal fallback, cached
     system prompts (your resume and the rubric) and a cost estimate per call.
 - **The worker is a separate process.** Model calls take minutes; the voice pipeline must stay
-  responsive. The bot and dashboard only add rows to the `jobs` table and read results back.
+  responsive. The bot and dashboard queue rows in the `jobs` table and read results back
+  (the dashboard's retry and recover buttons requeue existing rows). Queuing one can start the
+  worker (`jarvie/autostart.py`).
 - **Briefs hold the questions asked before a mass search.** The answers live in the database,
   so voice, the text box and the dashboard all edit the same brief. Submitting is refused until
   the required answers are in.
@@ -392,7 +394,7 @@ in a test (`saved 2, scored 1`). Which one hit the original run wasn't determine
 |---|---|
 | Nothing said a search came up short | Each result has a `summary` built from its counts in code, not written by a model |
 | The Jobs tab cut results off at 200 characters | It shows the summary when there is one |
-| The chatbot only reported when asked | `jarvie/job_notices.py` watches for finished searches and `bot.py` speaks the summary once nobody is talking. It goes straight to text-to-speech, so the voice model can't reword it and text from a posting can't act on the model as an instruction. It's added to the conversation so you can ask follow-ups |
+| The chatbot only reported when asked | `jarvie/job_notices.py` watches for finished searches and `bot.py` speaks the summary once nobody is talking. It goes straight to text-to-speech, so the spoken wording is exact. It's also added to the conversation so you can ask follow-ups, which means the text does enter the voice model's context |
 
 Limits: only `discover_postings` jobs are announced. A search that finishes while the bot is off
 isn't announced, because the watcher remembers in memory; `job_status` and the Jobs tab still have

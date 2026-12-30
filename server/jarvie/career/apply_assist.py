@@ -157,7 +157,7 @@ def plan_fill(
 
 
 def application_url(posting: dict) -> str:
-    """The form's URL. Greenhouse and Lever forms live at the posting or /apply."""
+    """The form's URL: Lever's is at /apply, Ashby's at /application, others at the posting."""
     url = posting["url"] or ""
     if posting.get("ats") == "lever" and not url.rstrip("/").endswith("/apply"):
         return url.rstrip("/") + "/apply"
@@ -220,7 +220,7 @@ def prepare(posting_id: int, browser: Browser, profile: CareerProfile) -> tuple[
     return plan, shot
 
 
-# JavaScript that lists the form's visible inputs with their labels.
+# JavaScript that lists the form's visible inputs (and any file input) with labels.
 FIELDS_JS = """
 () => {
   const out = [];
