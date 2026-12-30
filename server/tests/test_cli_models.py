@@ -271,7 +271,7 @@ def test_codex_command_and_answer():
     )
     assert call["schema"] == schema and cmd[-1] == "-"
     assert call["stdin"].startswith("<instructions>\nSYS") and call["stdin"].endswith("PROMPT")
-    assert "-m" not in cmd  # your Codex default model
+    assert "-m" not in cmd  # the Codex CLI's own default model
     Codex(model="gpt-5.5", runner=runner).complete("s", "p", {}, web=False)
     cmd = runner.calls[1]["cmd"]
     assert cmd[:2] == ["codex", "exec"] and cmd[cmd.index("-m") + 1] == "gpt-5.5"

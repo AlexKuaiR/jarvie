@@ -1,8 +1,9 @@
 """Tell the user out loud when a job search finishes, without waiting to be asked.
 
 The worker is a separate process, so the bot watches the jobs table. The words come from the
-job's own result and go straight to text-to-speech: the voice model can't reword them, and text
-from postings can't reach it as an instruction.
+job's own result or error and go straight to text-to-speech, so the voice model can't reword what
+is said. The text is also added to the model's context, for follow-up questions, so any text from
+postings in it does reach the model.
 """
 
 import asyncio

@@ -1,8 +1,9 @@
 """Claude models for the background work: the research agent and the writer.
 
-The voice bot keeps using OpenAI (bot.py). These models only run inside the worker
-process, never in the voice pipeline. Everything goes through two small interfaces,
-AgentModel and WriterModel, so tests use fakes that never call the API or cost money.
+The voice bot keeps using OpenAI (bot.py). These models never run in the voice pipeline;
+the worker and the jarvie.career.compare command use them. Everything goes
+through two small interfaces, AgentModel and WriterModel, so tests use fakes that never call the
+API or cost money.
 """
 
 import os
@@ -92,7 +93,7 @@ class WriterModel(Protocol):
 def cached_system(stable: str, extra: str = "") -> list[dict]:
     """System prompt blocks with the stable part (resume, rubric) marked for caching.
 
-    Repeated jobs then reuse the cached prefix at a tenth of the input price. Keep
+    Repeated jobs then reuse the cached prefix at the cache-read price (see PRICES). Keep
     anything that changes per job (dates, ids) in `extra` or the prompt, after it.
     """
     blocks = [{"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}}]

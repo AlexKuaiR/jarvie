@@ -75,12 +75,12 @@ from jarvie.wake_phrases import DEEPGRAM_KEYTERMS, STAGE2_PHRASES
 
 load_dotenv(override=True)
 
-# The first turn, injected when a client connects; jarvie/*/live_eval.py reuse it.
+# The first turn, injected when a client connects; some live evals also send it.
 GREETING = "Greet the user in one or two short sentences."
 
 
 def system_instruction(today: date) -> str:
-    """The LLM system prompt; also used by jarvie.memory.live_eval."""
+    """The LLM system prompt; also used by the live evals."""
     # Dates to copy, not work out: a live eval on December 27, 2026 booked "friday" as
     # 2026-01-01, even when told that January meant next year.
     next_days = ", ".join(f"{today + timedelta(days=n):%A %Y-%m-%d}" for n in range(1, 8))

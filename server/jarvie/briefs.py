@@ -264,7 +264,7 @@ def resume_answer(value) -> str:
     "the SWE one" -> "swe"; "software resume for software roles, ML resume for AI roles"
     names two resumes, so -> "auto" (each person gets the one matching their role).
     """
-    from .career import profile  # imported here so outreach works without a profile
+    from .career import profile  # outreach works without a profile: caught below
     from .career.filters import tag_fields
 
     text = str(value).strip()

@@ -5,7 +5,8 @@ Run from server/, next to the bot and the dashboard:
     .venv/bin/python -m jarvie.worker --once     # run what's queued, then exit
 
 It's a separate process so slow model calls never stall the voice pipeline; the bot
-and dashboard just add rows to the jobs table and read results back.
+and dashboard add rows to the jobs table and read results back (the dashboard can also
+requeue a failed or interrupted job).
 """
 
 import argparse
@@ -139,7 +140,7 @@ def run_one(job: dict, ctx: WorkerContext) -> None:
     try:
         result = fn(job, ctx, spend)
     except SubscriptionLimit as e:
-        # Not the job's fault: put it back and pause AI jobs until the limit resets.
+        # Not the job's fault: put it back and pause AI jobs for a while.
         pause = limit_pause_minutes()
         log.warning("{}; job requeued, AI jobs paused {} min", e, pause)
         jobs.requeue(job["id"])
@@ -164,7 +165,7 @@ def run_pending(ctx: WorkerContext, stop: threading.Event | None = None) -> int:
     done = 0
     while stop is None or not stop.is_set():
         if time.time() < ctx.ai_paused_until:
-            job = _claim_free()  # waiting for a plan's limit to reset
+            job = _claim_free()  # AI jobs paused after a plan limit
         elif jobs.spent_today() < daily_budget():
             job = jobs.claim_next()
         else:

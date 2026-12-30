@@ -1,10 +1,11 @@
 """Models that run on your subscriptions (Claude Pro, ChatGPT Plus) instead of the API.
 
-Each job runs the vendor's own command-line tool once, non-interactively:
+Jobs run the vendor's own command-line tool, non-interactively:
     claude -p ...      Claude Code, signed in with your Claude plan
     codex exec ...     Codex CLI, signed in with your ChatGPT plan
-Both are given web search only (no shell, no file edits) and must answer with JSON
-that matches a schema we pass.
+Neither can edit your files: Claude Code gets at most the web tools (no shell), and Codex
+runs in a read-only sandbox (we haven't verified that it can't run read-only shell commands).
+Both must answer with JSON that matches a schema we pass.
 
 The CLIs can't call Jarvie's Python tools mid-run, so CLIAgent turns the tools into
 a schema: the model returns the calls it wants to make, and Jarvie runs them through
@@ -131,7 +132,7 @@ class Codex:
     def __init__(
         self, model: str | None = None, binary: str = "codex", timeout: float = 900, runner=None
     ):
-        self.model = model  # None = your Codex default
+        self.model = model  # None = the Codex CLI's own default
         self.binary = binary
         self.timeout = timeout
         self.runner = runner or subprocess.run

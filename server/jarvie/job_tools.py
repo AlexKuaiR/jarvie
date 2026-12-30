@@ -51,7 +51,7 @@ def _remembered(kind: str) -> dict:
 
 def _brief_prefill(kind: str) -> dict:
     """Answers already known from your career profile or memories, so Jarvie doesn't re-ask."""
-    from .career import profile  # imported here so outreach works without a profile
+    from .career import profile  # outreach works without a profile: caught below
 
     remembered = _remembered(kind)
     try:
