@@ -12,8 +12,10 @@ PURPOSES = ("coffee_chat", "research_inquiry", "referral", "advice", "other")
 WINDOW_START, WINDOW_END = time(9, 0), time(17, 0)
 MIN_DELIVERY_GAP = timedelta(minutes=20)
 
-# Allowed status changes. Anything else is refused, so e.g. a draft can't be marked
-# sent without being approved first.
+# The status changes set_status allows; it refuses anything else, so e.g. a draft can't be
+# marked sent without being approved first. Delivery (claim_delivery, finish_delivery,
+# resolve_delivery) and contact changes (contacts.set_email, contacts.mark_do_not_contact)
+# update status with their own SQL, outside this table.
 TRANSITIONS = {
     "drafted": {"approved", "stopped"},
     "approved": {"scheduled", "drafted", "stopped"},

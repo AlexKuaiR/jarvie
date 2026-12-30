@@ -89,7 +89,7 @@ class DryRunMailer:
 
 class GmailMailer:
     """Sends from your Gmail via the Gmail API, with its own token (gmail_token.json),
-    separate from the read-only calendar token, so calendar access is unaffected."""
+    separate from the calendar token, so calendar access is unaffected."""
 
     dry_run = False
 

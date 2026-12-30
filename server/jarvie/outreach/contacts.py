@@ -123,8 +123,10 @@ def set_email(contact_id: int, email: str, email_source: str, email_verified: st
 def add_fact(contact_id: int, fact: str, key: str | None = None) -> str:
     """Remember something about a person for future emails ("we met at the career fair").
 
-    Facts are what the writer may personalize from; anything else it mentions is
-    rejected by the grounding check. Returns the key it was stored under.
+    The writer may personalize from these facts and your notes on the person. The grounding
+    check (writer.check_draft) is narrower than that: it rejects a declared fact key that
+    isn't stored, and phrases like "your talk" or "your paper" when the word isn't in the
+    facts. Returns the key it was stored under.
     """
     contact = get(contact_id)
     if contact is None:

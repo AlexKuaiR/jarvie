@@ -1,9 +1,12 @@
 """Drafting personal outreach emails from what the research agent stored about a person.
 
-The writer (Claude Sonnet 5.5) only sees the person's stored features, your resume, and
-the purpose. Every draft then passes a code-level grounding check before it's saved:
-the writer must say which stored facts it used, and drafts that mention specific
-things (a talk, a paper) not present in those facts are rejected.
+The writer (the "writer" model spec, see cli_models.DEFAULT_SPECS) is given what's
+stored about the person (facts, your notes, role, company, schools), your name and resume,
+the purpose, and any related posting or notes on the request; later steps also get the
+summary, the current draft and what to change or fix. Every draft then passes a
+code-level grounding check before it's saved: the writer must say which stored facts it
+used, and a phrase like "your talk" or "your paper" is rejected when the word isn't in
+those facts. It can't catch every invented detail, so read each draft.
 """
 
 import re
@@ -190,7 +193,7 @@ def prompt_for(
     return "\n".join(lines)
 
 
-BATCH_THRESHOLD = 10  # at least this many drafts go through the half-price Batches API
+BATCH_THRESHOLD = 10  # this many at once use the half-price Batches API (writer = "api" only)
 
 
 def draft_outreach(
@@ -275,7 +278,8 @@ def draft_outreach(
 def _write_all(
     writer: WriterModel, system: str, prompts: list[str], schema, spend: Usage
 ) -> list[tuple]:
-    """One (result, error) per prompt; many at once go through the half-price batch API."""
+    """One (result, error) per prompt. With a ClaudeWriter (writer = "api"), many at once
+    go through the half-price batch API; other writers take them one at a time."""
     if len(prompts) >= BATCH_THRESHOLD and isinstance(writer, ClaudeWriter):
         out, usage = write_many(writer, cached_system(system), prompts, schema)
         spend.add(usage)
@@ -324,9 +328,9 @@ Write the updated summary: change what they asked for and keep the rest.
 def revise_outreach(job: dict, writer: WriterModel, spend: Usage) -> dict:
     """Rewrite one draft with you: update its summary from your request, then the email.
 
-    The grounding check still applies, so a request to mention something not stored
-    about the person is refused (save it with add_contact_fact first). A rejected
-    rewrite leaves the draft as it was.
+    The grounding check still applies, so save new facts about the person with
+    add_contact_fact before asking to mention them. A rejected rewrite leaves the
+    draft as it was.
     """
     p = job["params"]
     instruction = (p.get("instruction") or "").strip()

@@ -43,7 +43,8 @@ REPLY_CHECK_SECONDS = 600
 
 
 def outreach_tick(ctx: WorkerContext) -> None:
-    """Every worker loop: schedule approved email, send what's due, check for replies."""
+    """Every worker loop: schedule approved email and send what's due. Replies are checked
+    at most every REPLY_CHECK_SECONDS."""
     mailer = ctx.get_mailer()
     sender.schedule_approved()
     sender.send_due(mailer)
