@@ -106,8 +106,8 @@ def test_score_clip_reports_duration_in_seconds(tmp_path):
 
 
 def test_score_clip_pads_with_silence_by_default(tmp_path):
-    # 1 s of silence on each side (as livekit's predict_clip does) adds windows before and after
-    # the clip, so a phrase at the very end can still line up with a window's end.
+    # 1 s of silence on each side (as openWakeWord's predict_clip does) adds windows before and
+    # after the clip, so a phrase at the very end can still line up with a window's end.
     path = write_wav(tmp_path / "clip.wav", [0.8] * 8)
     unpadded = wakeword.score_clip(
         FakeSession(), path, "audio", 4, 4, identity_featurize, pad_seconds=0

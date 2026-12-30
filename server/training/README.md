@@ -251,7 +251,7 @@ kept and extraction restarted with the fix. The comparison is in the next entry.
 ### 2026-10-14: A and B vs the old model on the same 57 clips
 
 `jarvie/eval/compare_models.ipynb`. Clips are now padded with 1 s of silence on each side before
-scoring, as livekit's `predict_clip` does (training aligns each phrase to the end of its window;
+scoring, as openWakeWord's `predict_clip` does (training aligns each phrase to the end of its window;
 without padding, phrases ending at the very end of a recording had no room to line up).
 
 | Normal-pace EER / threshold | old | A | B |
@@ -268,7 +268,7 @@ What looks wrong is in the inputs:
 - Positives 004-007 score near 0 only on A/B: probably "jarvie, I need some help", which A/B
   weren't trained on (replaced by "jarvie, help me"). To be confirmed by listening.
 - Speech runs to the very end of the 3 s recording in about a third of the clips, so some phrases
-  are cut off. `record.py` now records 4 s after an audible beep.
+  are cut off. The old `record.py` (not in the repo) was changed to record 4 s after an audible beep.
 - "Similar" negatives 010-013 and "very similar" 016 score 0.9+ on A/B, which forces their
   threshold to ~0.9. Next step: put their wording into `custom_negative_phrases` and retrain.
 

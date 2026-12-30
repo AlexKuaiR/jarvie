@@ -5,11 +5,11 @@
     daemon     only the local wake-word model listens; when it fires, it starts bot.py, which then
                runs until an idle timeout.
     daemon + confirm
-               as daemon, but before greeting, the bot checks Deepgram's transcript of the wake audio
-               for a real stage-1 phrase and goes straight back to sleep if there isn't one. Filters
-               near-misses ("jacky wake up", "wakie wake") the model can't, without retraining. The
-               daemon must keep the last ~2 s of audio and hand it to the bot, because the phrase was
-               spoken before the bot started.
+               as daemon, but Deepgram's transcript of the wake audio is checked for a real stage-1
+               phrase first, and without one it goes straight back to sleep. Filters near-misses
+               ("jacky wake up", "wakie wake") the model can't, without retraining. As built
+               (jarvie/listener.py, wait_for_phrase), the daemon keeps about 3 s of audio and
+               confirms the phrase itself, before starting bot.py.
 
 Two questions, answered separately:
     accuracy   on the same labeled clips: Deepgram transcript matching vs the local model
@@ -59,7 +59,8 @@ def transcribe_clips(files: list[Path], transcribe: Transcriber, cache_dir: Path
 
 def add_labels(scored: pd.DataFrame) -> pd.DataFrame:
     """Split pace out of `condition` ("loud-fast") and similarity out of `kind` ("neg-similar"),
-    as recorded by scratch/record.py. Missing pace means normal; untiered negatives are "unknown"."""
+    as in the file names from training/record_session.py and the old scratch/record.py (not in the
+    repo). Missing pace means normal; untiered negatives are "unknown"."""
     df = scored.copy()
     cond = df.condition.str.split("-", n=1, expand=True).reindex(columns=[0, 1])
     df["condition"], df["pace"] = cond[0], cond[1].fillna("normal")
@@ -85,7 +86,7 @@ def compare_detections(
     df["transcript"] = df.file.map(transcripts).fillna("")
     df["always_on_fires"] = df.transcript.map(lambda t: transcript_detects(t, pattern))
     df["daemon_fires"] = df.max_score >= threshold
-    # Two-stage: the daemon wakes the bot, the bot only stays awake if the transcript has the phrase.
+    # Two-stage: a daemon firing only counts if the transcript also has the phrase.
     df["confirmed_fires"] = df.daemon_fires & df.always_on_fires
     return df
 
@@ -178,14 +179,18 @@ class Assumptions:
     listening_hours_per_day: float = 12.0
     activations_per_day: float = 5.0  # times you actually want Jarvie
     conversation_minutes: float = 1.5  # talking time per real activation
-    idle_timeout_minutes: float = 2.0  # daemon: bot stops after this long without speech
+    # daemon: bot stops after this long without speech. 2.0 is an older assumption: bot.py sets no
+    # idle time, so Pipecat's default of 300 s (5 min) applies.
+    idle_timeout_minutes: float = 2.0
 
-    # LLM calls and tokens. Each bot start greets you (briefing + "introduce yourself").
+    # LLM calls and tokens. Each bot start greets you (bot.py's GREETING, plus any briefing).
+    # The token counts are older assumptions that include only ~1.5k tokens of tool definitions;
+    # README.md puts the current 49 tools at roughly 10,000.
     greeting_prompt_tokens: float = 1800
     greeting_completion_tokens: float = 60
     calls_per_activation: float = 3  # your turns plus tool-call round trips
     prompt_tokens_per_call: float = (
-        2200  # system prompt + ~1.5k tokens of tool definitions + history
+        2200  # system prompt + tool definitions (older size, see above) + history
     )
     completion_tokens_per_call: float = 60
 
@@ -193,7 +198,7 @@ class Assumptions:
     # sweep them (sweep_false_activations) rather than trusting a single value.
     always_on_false_per_hour: float = 0.05
     daemon_false_per_hour: float = 0.3
-    daemon_recall: float = 0.765  # from wakeword_eval.ipynb (normal pace)
+    daemon_recall: float = 0.765  # first 0.3.0 model (wakeword_eval.ipynb), not the live one
     always_on_recall: float = 1.0  # from the accuracy comparison
 
     # Two-stage (daemon + transcript confirmation); estimate_confirmation() fills these from clips.

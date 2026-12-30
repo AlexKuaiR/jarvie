@@ -53,7 +53,7 @@ except ImportError:  # on RunPod only training/ is uploaded; keep in sync (a tes
 class RealClip:
     path: Path
     speaker: str
-    mode: str  # "wake" or "sleep": which phrase family it was recorded for
+    mode: str  # "wake", "sleep" or "name": which phrase family it was recorded for
     kind: str  # "pos" or "neg"
     similarity: str  # "" for positives
     text: str = ""  # what was said, from manifest.csv ("" if unknown)

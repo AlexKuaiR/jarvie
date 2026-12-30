@@ -48,7 +48,7 @@ class Section:
     name: str
     kind: str  # "pos" or "neg"
     pace: str
-    mode: str  # "wake" or "sleep": which model, and which folder
+    mode: str  # "wake", "sleep" or "name": which model, and which folder
     similarity: str | None = None
     minutes: float | None = None  # set for long everyday-speech recordings
     lines: list[str] = field(default_factory=list)
@@ -84,7 +84,7 @@ def parse_prompts(text: str) -> dict[str, Section]:
 
 
 def label(section: Section, position: str, condition: str) -> str:
-    """kind[-similarity]_position_condition-pace_mode, the format record.py and the eval use."""
+    """kind[-similarity]_position_condition-pace_mode: the eval's format, as in old record.py."""
     for name, value in (("position", position), ("condition", condition)):
         if not FIELD_OK.match(value):
             raise SystemExit(

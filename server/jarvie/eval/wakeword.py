@@ -62,8 +62,9 @@ def make_featurizer() -> Featurizer:
 def recorded_files(folder: Path) -> set[str]:
     """The clips listed in the folder's manifest.csv, i.e. recorded with training/record_session.py.
 
-    Older clips in the same folders (from scratch/record.py, which wrote no manifest) are left out
-    of every evaluation, so the results only reflect the current recording sessions.
+    Older clips in the same folders (from the old scratch/record.py, not in the repo, which wrote
+    no manifest) are left out of every evaluation, so the results only reflect the current
+    recording sessions.
     """
     manifest = folder / "manifest.csv"
     if not manifest.exists():
@@ -87,7 +88,7 @@ def score_clip(
     clip every 80 ms. Each embedding covers ~0.76 s of audio, so a 16-frame window spans
     ~1.96 s (0.76 + 15 x 0.08).
 
-    pad_seconds of silence are added before and after the clip, as livekit's own
+    pad_seconds of silence are added before and after the clip, as openWakeWord's
     predict_clip does. The model was trained with each phrase ending right at the end of its
     window, so a phrase that ends at the very end of a recording otherwise has no room to line
     up; padding also lets a phrase at the very start get a full window. The reported duration

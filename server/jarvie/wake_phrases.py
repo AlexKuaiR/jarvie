@@ -57,10 +57,11 @@ SLEEP_PHRASES = [
     "jarvie that is all for now",
 ]
 
-# Matching is done on a normalized transcript: lowercase, punctuation removed, spaces collapsed.
 FOLLOW_WORD_SPELLINGS = {"wakie": ["wakie", "wakey", "wacky", "waky", "wake"]}
 
 
+# Matching is done on a normalized transcript: lowercase, punctuation other than apostrophes
+# removed, spaces collapsed.
 def normalize(text: str) -> str:
     text = re.sub(r"[^a-z0-9' ]+", " ", text.lower())
     return re.sub(r"\s+", " ", text).strip()

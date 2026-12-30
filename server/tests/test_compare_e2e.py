@@ -95,7 +95,7 @@ def test_evaluate_name_models_end_to_end(fake_models, tmp_path):
     # Old short not-similar test clip in audio/wake/: not everyday audio, so not in the Gate table.
     write(data / "audio" / "wake", rs.label(everyday, "desk", "loud"), 0, 0.05, 2.0)
 
-    # Older clips without a manifest row (scratch/record.py) are ignored everywhere.
+    # Older clips without a manifest row (old scratch/record.py, not in repo) are ignored.
     write(data / "audio" / "name", "pos_desk_loud-normal_name", 0, level=0.0, listed=False)
     write(data / "audio" / "wake", "neg-not-similar_desk_old-normal_wake", 0, 0.9, 60, listed=False)
 
