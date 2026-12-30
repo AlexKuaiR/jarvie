@@ -143,7 +143,7 @@ def run_one(job: dict, ctx: WorkerContext) -> None:
         # Not the job's fault: put it back and pause AI jobs for a while.
         pause = limit_pause_minutes()
         log.warning("{}; job requeued, AI jobs paused {} min", e, pause)
-        jobs.requeue(job["id"])
+        jobs.requeue(job["id"], cost_usd=spend.cost_usd)
         ctx.ai_paused_until = time.time() + pause * 60
         return
     except (LLMError, ValueError, LookupError, OSError) as e:

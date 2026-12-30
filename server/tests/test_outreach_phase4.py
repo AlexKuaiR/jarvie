@@ -187,6 +187,7 @@ def test_plan_limit_on_a_retry_still_requeues_the_job():
     ids = [dana(), dana(name="Bo Chen", email="bo@acme.bio")]
     job, _ = run_draft_job(failing_retry(SubscriptionLimit("plan limit")), ids)
     assert job["status"] == "queued"
+    assert jobs.spent_today() == pytest.approx(0.04)  # two summaries and two drafts
 
 
 def test_posting_link_and_purpose_are_used():

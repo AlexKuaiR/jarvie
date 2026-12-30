@@ -39,10 +39,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     error TEXT,
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
-    cost_usd REAL NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,       -- total over every attempt
     created_at TEXT NOT NULL,
     started_at TEXT,
-    finished_at TEXT
+    finished_at TEXT                -- when the latest attempt ended; kept on a retry
 );
 -- One row, written every few seconds by a running worker, so the bot and dashboard
 -- can tell you when jobs are queued with nothing to run them.
@@ -183,7 +183,10 @@ def interruption_reason(job: dict) -> str | None:
 
 
 def retry(job_id: int, *, interrupted_started_at: str | None = None) -> bool:
-    """Requeue a failed job, or the exact interrupted attempt the user reviewed."""
+    """Requeue a failed job, or the exact interrupted attempt the user reviewed.
+
+    cost_usd and finished_at stay, so spent_today still counts the earlier attempt.
+    """
     with connect() as conn:
         status = "failed"
         if interrupted_started_at is not None:
@@ -201,7 +204,7 @@ def retry(job_id: int, *, interrupted_started_at: str | None = None) -> bool:
             status = "running"
         cur = conn.execute(
             """UPDATE jobs SET status = 'queued', error = NULL, result = NULL,
-               started_at = NULL, finished_at = NULL WHERE id = ? AND status = ?""",
+               started_at = NULL WHERE id = ? AND status = ?""",
             (job_id, status),
         )
         changed = cur.rowcount > 0
@@ -212,12 +215,13 @@ def retry(job_id: int, *, interrupted_started_at: str | None = None) -> bool:
     return changed
 
 
-def requeue(job_id: int) -> None:
-    """Put a running job back in the queue (e.g. a plan limit was hit before it ran)."""
+def requeue(job_id: int, cost_usd: float = 0.0) -> None:
+    """Put a running job back in the queue (e.g. a plan limit was hit), keeping its cost."""
     with connect() as conn:
         conn.execute(
-            "UPDATE jobs SET status = 'queued', started_at = NULL WHERE id = ? AND status = 'running'",
-            (job_id,),
+            """UPDATE jobs SET status = 'queued', started_at = NULL, cost_usd = cost_usd + ?,
+               finished_at = ? WHERE id = ? AND status = 'running'""",
+            (cost_usd, _now(), job_id),
         )
 
 
@@ -231,7 +235,7 @@ def finish(
     with connect() as conn:
         conn.execute(
             """UPDATE jobs SET status = 'done', result = ?, input_tokens = ?,
-               output_tokens = ?, cost_usd = ?, finished_at = ? WHERE id = ?""",
+               output_tokens = ?, cost_usd = cost_usd + ?, finished_at = ? WHERE id = ?""",
             (dumps(result), input_tokens, output_tokens, cost_usd, _now(), job_id),
         )
 
@@ -239,7 +243,8 @@ def finish(
 def fail(job_id: int, error: str, cost_usd: float = 0.0) -> None:
     with connect() as conn:
         conn.execute(
-            "UPDATE jobs SET status = 'failed', error = ?, cost_usd = ?, finished_at = ? WHERE id = ?",
+            """UPDATE jobs SET status = 'failed', error = ?, cost_usd = cost_usd + ?,
+               finished_at = ? WHERE id = ?""",
             (error, cost_usd, _now(), job_id),
         )
 
@@ -269,17 +274,15 @@ def for_briefing(limit: int = 5) -> list[dict]:
 
 
 def spent_today() -> float:
-    """Dollars spent on jobs that finished today, for the daily cost cap.
+    """Dollars spent on jobs whose latest attempt ended today, for the daily cost cap.
 
-    A retried job has no finish time until it runs again, so its earlier cost counts on
-    the day it was queued.
+    A job has one running total, so retrying yesterday's job also moves yesterday's cost
+    to today: the cap can trip early, never late.
     """
     today = datetime.now(TZ).date().isoformat()
     with connect() as conn:
         return conn.execute(
-            """SELECT COALESCE(SUM(cost_usd), 0) FROM jobs
-               WHERE COALESCE(finished_at, created_at) >= ?""",
-            (today,),
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM jobs WHERE finished_at >= ?", (today,)
         ).fetchone()[0]
 
 

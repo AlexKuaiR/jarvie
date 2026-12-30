@@ -51,6 +51,26 @@ def test_spend_counts_on_the_day_the_job_finished_not_the_day_it_was_queued(monk
     assert jobs.spent_today() == pytest.approx(0.25)
 
 
+@pytest.mark.parametrize("second_attempt", ["done", "failed"])
+def test_retrying_a_job_keeps_what_its_earlier_attempt_cost(monkeypatch, second_attempt):
+    yesterday = (datetime.now(TZ) - timedelta(days=1)).isoformat()
+    with monkeypatch.context() as m:
+        m.setattr(jobs, "_now", lambda: yesterday)
+        job_id = jobs.enqueue("discover_postings")
+    jobs.claim(job_id)
+    jobs.fail(job_id, "network", cost_usd=5.0)
+
+    assert jobs.retry(job_id)
+    waiting = jobs.spent_today()
+    jobs.claim(job_id)
+    if second_attempt == "done":
+        jobs.finish(job_id, {}, cost_usd=1.0)
+    else:
+        jobs.fail(job_id, "network", cost_usd=1.0)
+
+    assert (waiting, jobs.spent_today()) == (5.0, 6.0)
+
+
 def test_outreach_kinds_are_independent_of_career():
     assert jobs.KINDS["find_email"] == "outreach"
     assert jobs.KINDS["draft_outreach"] == "outreach"
