@@ -38,7 +38,7 @@ logger.configure(patcher=_redact)
 
 
 def item_dict(task: Task, today: date | None = None) -> dict:
-    """The one shape every task takes when handed to the model."""
+    """A task's full shape for the model; the daily briefing's `items` use a shorter one."""
     today = today or datetime.now(TZ).date()
     item = {
         "id": task.id,

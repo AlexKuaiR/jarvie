@@ -14,9 +14,9 @@ class SourceError(Exception):
 
 
 # A Protocol is a "shape" any class can match without inheriting from it. The voice tools
-# only ever talk to a PaperSource, so tests (or an offline mode) can swap in ManualSource
-# or a fake without the tools changing. The methods are async so a slow network call
-# doesn't freeze the voice pipeline while it waits.
+# fetch papers through a PaperSource (saved-paper search and notes use `papers` directly), so
+# tests (or an offline mode) can swap in ManualSource or a fake without the tools changing.
+# The methods are async so a slow network call doesn't freeze the voice pipeline while it waits.
 class PaperSource(Protocol):
     async def search(
         self, query: str, limit: int = 5, year_from: int | None = None

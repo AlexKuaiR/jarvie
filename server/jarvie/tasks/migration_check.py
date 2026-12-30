@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"not a file: {source}", file=sys.stderr)
         return 2
 
-    from . import store  # imported late so db.DB_PATH is redirected before any connection
+    from . import store  # opens no connection; _run sets db.DB_PATH before use
 
     saved_path = db.DB_PATH
     try:

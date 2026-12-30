@@ -3,8 +3,10 @@
 A memory is a short model-written summary plus the user's own words that support it
 (its sources). Mutations run in one BEGIN IMMEDIATE transaction, so the content, its
 sources, its revision history and the search index change together or not at all.
-Forgetting deletes everything but the id, so later calls can say "forgotten" instead
-of "not found". Memory text is never logged, only ids.
+Forgetting erases the text, scope, key, sensitivity, effective and expiry dates, sources
+and history. The row keeps its id, kind, revision, creation and update (forget) times and
+'forgotten' status, so later calls can say "forgotten" instead of "not found".
+Memory text is never logged, only ids.
 """
 
 import builtins
@@ -91,7 +93,7 @@ class MemoryNotFound(MemoryError):
 
 
 class MemoryForgotten(MemoryError):
-    """The memory existed and was forgotten; nothing of it remains."""
+    """The memory existed and was forgotten; its content is gone (see forget())."""
 
 
 class MemoryConflict(MemoryError):
@@ -365,7 +367,9 @@ def set_sensitive(memory_id: int, value: bool, *, expected_revision: int) -> int
 
 
 def forget(memory_id: int) -> bool:
-    """Delete the summary, sources and history, keeping an id marked 'forgotten'.
+    """Erase the summary, scope, key, sensitivity, effective and expiry dates, sources and history.
+
+    The row stays, marked 'forgotten', with its id, kind, revision, created_at and updated_at.
 
     Returns True once the WAL checkpoint has fully truncated the log, so no copy of the text
     remains on disk. False means a reader blocked it; call forget() again to finish. Safe to

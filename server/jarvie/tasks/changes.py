@@ -211,7 +211,9 @@ def propose(
     """Record a change for the user to confirm, and return it.
 
     Raises ValueError on bad input and CalendarNotAuthorized without the write scope, both
-    before any calendar call or row write.
+    before any row write. CalendarNotAuthorized and _validate's input checks also come before
+    any calendar call; checks against the existing event (all-day, not repeating, bad new
+    times) read it first.
     """
     now = now or datetime.now(TZ)
     named = dict(

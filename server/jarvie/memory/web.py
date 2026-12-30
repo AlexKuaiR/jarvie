@@ -42,7 +42,7 @@ def _list_page(
 ) -> HTMLResponse:
     forgotten, items = [], []
     if status == "forgotten":
-        # Only the id and kind survive forgetting, so text search and sensitivity don't apply.
+        # Forgetting erases text and sensitivity, so neither search nor that filter applies.
         forgotten = _query(
             "SELECT id, kind, updated_at FROM memories WHERE status = 'forgotten' "
             "AND (? = '' OR kind = ?) ORDER BY id DESC",
