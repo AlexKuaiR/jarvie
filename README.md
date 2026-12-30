@@ -183,6 +183,10 @@ To check memory behavior against the real model without speech services, run
 `uv run python -m jarvie.memory.live_eval` from `server/`. It calls OpenAI with your key and uses
 throwaway databases; it isn't part of pytest.
 
+To check job search, contacts and outreach requests the same way, run
+`uv run python -m jarvie.search_live_eval`. Add `--real` to run actual searches and open every
+result's link; that uses your plan limits and Hunter quota.
+
 `AGENTS.md` holds the project conventions for coding agents; `CLAUDE.md` imports it.
 
 ## Project structure
