@@ -82,6 +82,23 @@ def test_bad_drafts_are_caught(bad, problem):
     assert any(problem in p for p in check_draft(bad, contacts.get(dana()), ME))
 
 
+@pytest.mark.parametrize(
+    "fact, grounded",
+    [
+        ("former postdoc at Stanford", False),
+        ("wrote a post on hiring", True),
+        ("posts about hiring", True),
+    ],
+)
+def test_claimed_work_must_match_a_whole_word_in_the_facts(fact, grounded):
+    contact = contacts.get(dana(features={"background": fact}))
+    bad = draft(body=good_body("I enjoyed your post on hiring. "), used=("background",))
+    problems = check_draft(bad, contact, ME)
+    assert problems == (
+        [] if grounded else ["mentions their post, which isn't in the stored facts"]
+    )
+
+
 # --- drafting job ------------------------------------------------------------------
 
 

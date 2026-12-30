@@ -149,7 +149,9 @@ def check_draft(draft: DraftEmail, contact: dict, sender: Sender) -> list[str]:
             problems.append(f"used a fact that isn't stored: {item.feature_key}")
     known = " ".join(str(v) for v in features.values()).lower()
     for claim in SPECIFIC_CLAIMS:
-        if re.search(rf"\byour {claim}s?\b", draft.body, re.I) and claim not in known:
+        if re.search(rf"\byour {claim}s?\b", draft.body, re.I) and not re.search(
+            rf"\b{claim}s?\b", known
+        ):
             problems.append(f"mentions their {claim}, which isn't in the stored facts")
     return problems
 
