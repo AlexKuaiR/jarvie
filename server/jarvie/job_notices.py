@@ -1,12 +1,13 @@
 """Tell the user out loud when a job search finishes, without waiting to be asked.
 
 The worker is a separate process, so the bot watches the jobs table. The words come from the
-job's own result or error and go straight to text-to-speech, so the voice model can't reword what
-is said. The text is also added to the model's context, for follow-up questions, so any text from
-postings in it does reach the model.
+job's own result or error (minus raw tool output) and go straight to text-to-speech, so the voice
+model can't reword what is said. The text is also added to the model's context, for follow-up
+questions, so any text from postings in it does reach the model.
 """
 
 import asyncio
+import re
 import sqlite3
 from collections.abc import Awaitable, Callable
 
@@ -22,7 +23,9 @@ _WINDOW = 50  # most recent jobs looked at; far more than can finish between two
 
 def notice_text(job: dict) -> str:
     if job["status"] == "failed":
-        return f"Your job search failed: {job['error']}"
+        # Our own wording comes first; what follows a colon or newline is raw tool output.
+        reason = re.split(r":\s|\n", job["error"], maxsplit=1)[0]
+        return f"Your job search failed: {reason}"
     summary = (job["result"] or {}).get("summary")
     return f"Your job search finished. {summary}" if summary else "Your job search finished."
 
