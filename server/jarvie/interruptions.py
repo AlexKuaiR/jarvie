@@ -12,9 +12,11 @@ sees the words spoken before the cut. When Jarvie is quiet, voice activity or an
 a turn.
 """
 
+import os
 import re
 import time
 from collections.abc import Callable
+from datetime import datetime
 from enum import Enum, auto
 
 from pipecat.frames.frames import (
@@ -30,6 +32,7 @@ from pipecat.turns.user_start.min_words_user_turn_start_strategy import (
     MinWordsUserTurnStartStrategy,
 )
 
+from .config import TZ
 from .memory.intent import mark_injected
 from .wake_phrases import JARVIE_SPELLINGS, normalize
 
@@ -227,3 +230,29 @@ class PauseGate(FrameProcessor):
             self._on_dismiss()
             return True
         return False
+
+
+def notice_route(now: datetime, *, urgent: bool = False) -> tuple[str, str]:
+    """Route optional automation speech. Explicit reminder alarms run independently.
+
+    JARVIE_SHARED_ROOM=1 keeps all updates private. JARVIE_QUIET_HOURS is a
+    half-open local HH:MM-HH:MM range (default 22:00-08:00, equal ends disable).
+    JARVIE_FOCUS=1 holds ordinary notices. Priority 1 deadline changes can
+    bypass focus only with JARVIE_ALLOW_URGENT=1. Set on both worker and bot.
+    """
+    if os.getenv("JARVIE_SHARED_ROOM", "0") != "0":
+        return "private", "shared room"
+    hours = os.getenv("JARVIE_QUIET_HOURS", "22:00-08:00")
+    clock = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+    if not re.fullmatch(f"{clock}-{clock}", hours):
+        return "private", "invalid quiet hours"
+    start, end = hours.split("-")
+    local = now.astimezone(TZ).strftime("%H:%M")
+    quiet = start <= local < end if start <= end else local >= start or local < end
+    if quiet:
+        return "bundle", "quiet hours"
+    if os.getenv("JARVIE_FOCUS") == "1":
+        if urgent and os.getenv("JARVIE_ALLOW_URGENT") == "1":
+            return "speak", "urgent during focus"
+        return "defer", "focus"
+    return "speak", "available"

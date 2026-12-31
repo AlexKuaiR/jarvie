@@ -6,7 +6,7 @@ from datetime import datetime
 
 from loguru import logger
 
-from .. import autostart
+from .. import automation, autostart
 from ..config import TZ
 from . import store
 
@@ -14,10 +14,10 @@ from . import store
 def recover() -> None:
     """Start the detached worker for work saved before this app started."""
     try:
-        if store.pending():
+        if automation.enabled() or store.pending():
             autostart.ensure_worker()
     except (OSError, sqlite3.Error) as exc:
-        logger.warning("Reminder startup failed: {}", type(exc).__name__)
+        logger.warning("Worker startup failed: {}", type(exc).__name__)
 
 
 class ReminderNotices:

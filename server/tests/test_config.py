@@ -18,7 +18,7 @@ def test_times_follow_the_mac_without_a_restart(monkeypatch):
     monkeypatch.setattr(config, "system_zone", lambda: "America/New_York")
     assert noon.astimezone(TZ).isoformat() == "2026-12-31T15:00:00-05:00"
     assert datetime(2026, 7, 1, 17, tzinfo=TZ).isoformat() == "2026-07-01T17:00:00-04:00"
-    assert TZ.key == "America/New_York"
+    assert TZ.key == str(TZ) == "America/New_York"
 
 
 @pytest.mark.parametrize("key", ["America/Los_Angeles", "Europe/London", "Asia/Kolkata"])

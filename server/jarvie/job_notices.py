@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 
 from loguru import logger
 
-from . import jobs
+from . import automation, jobs
 from .reminders.notices import ReminderNotices
 
 ANNOUNCED_KINDS = ("discover_postings",)
@@ -61,14 +61,47 @@ async def watch_jobs(
     interval: float = POLL_SECONDS,
 ) -> None:
     """Announce finished searches whenever nobody is talking. Runs until cancelled."""
+    automated = automation.enabled()
+    if automated:
+        from .automation import notices
+
     reminders = ReminderNotices()
     waiting: list[dict] = []
+    pending_notice = None
     while True:
-        await asyncio.sleep(interval)
+        claim = None
         try:
-            waiting += watcher.poll()
-            for message in reminders.poll(is_busy() or bool(waiting)):
+            await asyncio.sleep(interval)
+            if not automated:
+                waiting += watcher.poll()
+            busy = is_busy()
+            messages = reminders.poll(busy or bool(waiting))
+            for message in messages:
                 await speak(message)
+            if automated and not busy and not messages and pending_notice is None:
+                # Cancelling the watcher cannot cancel a SQLite claim already in progress.
+                claim = asyncio.create_task(asyncio.to_thread(notices.claim))
+                pending_notice = await asyncio.shield(claim)
+                claim = None
+            if pending_notice:
+                busy = busy or bool(messages) or is_busy()
+                status, reason = pending_notice.route()
+                if status != "speak":
+                    await asyncio.to_thread(pending_notice.hold, status, reason)
+                    pending_notice = None
+                elif not busy:
+                    text = pending_notice.text
+                    pending_notice = None
+                    await speak(text)
+        except asyncio.CancelledError:
+            try:
+                if claim is not None:
+                    pending_notice = await claim
+                if pending_notice:
+                    await asyncio.to_thread(pending_notice.hold, *pending_notice.route())
+            except sqlite3.Error as e:
+                logger.warning("job notices: disconnect recovery failed: {}", type(e).__name__)
+            raise
         except sqlite3.Error as e:  # a locked database for a moment isn't fatal
             logger.warning("job notices: couldn't read jobs: {}", e)
         while waiting and not is_busy():

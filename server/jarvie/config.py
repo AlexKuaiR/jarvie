@@ -27,6 +27,9 @@ class _SystemZone(tzinfo):
     def key(self) -> str:
         return system_zone()
 
+    def __str__(self) -> str:
+        return self.key
+
     def utcoffset(self, dt: datetime | None) -> timedelta | None:
         return ZoneInfo(self.key).utcoffset(dt)
 
