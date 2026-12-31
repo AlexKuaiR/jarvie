@@ -148,13 +148,14 @@ the interrupted send in Outreach before the worker dispatches more mail.
    version. Its `pdf` is what the apply assistant uploads; models don't read PDFs yet.
 3. **Models.** By default the AI jobs run on your subscriptions, not the API, so they
    cost nothing per job (`[models]` in the profile; copy it from the example):
-   - `research = "codex"`: scoring, searches and people finding on ChatGPT Plus (Codex CLI)
+   - `research = "codex,claude-code:sonnet"`: scoring, searches and people finding
+     on ChatGPT Plus (Codex CLI), then Claude when Codex hits its limit
    - `documents = "claude-code:opus"`: cover letters and essays on Claude Pro (Claude Code)
    - `writer = "claude-code:sonnet"`: outreach emails
    - Sign in once: run `codex` and `claude` in a terminal. `"api"` uses the Anthropic API
-     instead (needs `ANTHROPIC_API_KEY`). `"codex,claude-code:sonnet"` falls back to Claude
-     when ChatGPT's limit is hit.
-   - When a plan's limit is hit, the job goes back in the queue and AI jobs pause for 15
+     instead (needs `ANTHROPIC_API_KEY`). A profile that says `research = "codex"` never falls
+     back to Claude.
+   - When every plan listed for a role is at its limit, the job goes back in the queue and AI jobs pause for 15
      minutes (`JARVIE_LIMIT_PAUSE_MIN`); free jobs keep running.
    - **Compare them on your postings:** `.venv/bin/python -m jarvie.career.compare --n 10`
      scores the same postings with each backend without changing your saved scores; read

@@ -14,14 +14,15 @@ from weakref import WeakKeyDictionary
 from pipecat.processors.aggregators.llm_context import LLMContext
 
 # Holding each message keeps its id from being reused by a later one. Entries go away with
-# the context. context -> {id(message): message}: server-added messages, never a user turn.
+# the context. context -> {id(message): message}: messages that are never a user turn.
 _injected: WeakKeyDictionary[LLMContext, dict[int, Any]] = WeakKeyDictionary()
 # context -> key -> {id(message): message}: messages already there when `key` was marked.
 _points: WeakKeyDictionary[LLMContext, dict[str, dict[int, Any]]] = WeakKeyDictionary()
 
 
 def mark_injected(context: LLMContext, message: Any) -> None:
-    """Record a message the server added as `user` (the greeting) so it never counts as a turn.
+    """Keep a `user` message from ever counting as a turn: one the server added (the greeting),
+    or a bare "stop" or "continue" (see jarvie/interruptions.py).
 
     `message` must be the same object that was added to the context.
     """

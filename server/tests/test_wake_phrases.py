@@ -1,5 +1,6 @@
 import pytest
 
+from jarvie.interruptions import CutReply
 from jarvie.wake import AwakeAtStartWakePhrase
 from jarvie.wake_phrases import DEEPGRAM_KEYTERMS, JARVIE_SPELLINGS, STAGE1_PHRASES, STAGE2_PHRASES
 
@@ -14,7 +15,7 @@ def stage2_matches(text: str) -> bool:
     # The patterns Pipecat's wake-phrase strategy compiles from bot.py's phrases, applied the way it
     # applies them (punctuation stripped). Calling its matcher directly would also start a pipeline
     # task, which needs a running pipeline.
-    strategy = AwakeAtStartWakePhrase(phrases=STAGE2_PHRASES)
+    strategy = AwakeAtStartWakePhrase(CutReply(), phrases=STAGE2_PHRASES)
     cleaned = strategy._strip_punctuation(text)
     return any(p.search(cleaned) for p in strategy._patterns)
 

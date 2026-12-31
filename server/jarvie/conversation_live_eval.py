@@ -24,10 +24,8 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 def interruption_checks() -> int:
     from jarvie.interruptions import should_interrupt
-    from jarvie.wake_phrases import STAGE2_PHRASES
 
     failures = 0
-    # Expected values describe user intent, so short requests can expose a policy gap.
     for kind, heard, speaking, expected in (
         ("interim", "mhm", True, False),
         ("final", "yeah sounds good", True, False),
@@ -35,21 +33,17 @@ def interruption_checks() -> int:
         ("final", "[background noise detected]", True, False),
         ("interim", "wait", True, True),
         ("final", "hold on", True, True),
-        ("final", "no", True, False),  # too ambiguous to stop on alone; see STOP_PHRASES
-        ("interim", "oh no", True, False),
-        ("interim", "what about", True, False),
-        ("final", "what about tomorrow", True, True),
-        ("final", "what time", True, True),
+        ("final", "no", True, False),
+        ("final", "what about tomorrow", True, False),
+        ("final", "can you pass the salt", True, False),
+        ("final", "i can't wait for friday", True, False),
+        ("final", "stop, just the morning ones", True, True),
+        ("final", "never mind", True, True),
+        ("final", "continue", True, False),
         ("interim", "jarvie", True, True),
         ("final", "42", False, True),
     ):
-        cut = should_interrupt(
-            heard,
-            bot_speaking=speaking,
-            min_words=3,
-            names=tuple(STAGE2_PHRASES),
-            final=kind == "final",
-        )
+        cut = should_interrupt(heard, bot_speaking=speaking)
         failures += cut != expected
         print(
             f"{'PASS' if cut == expected else 'FAIL'} {kind} {heard!r}, bot speaking={speaking}"
@@ -155,6 +149,8 @@ async def main() -> int:
                 "offer more": "uh explain how a heat pump works",
                 "acknowledgment": "mhm yeah",
                 "cut off": "actually whats the capital of japan",
+                "continue": "continue",
+                "continue with a change": "continue but just tell me the last color",
                 "empty calendar": "uh whats on my calendar tomorrow",
                 "explicit memory": "remember that i like crossword puzzles",
                 "passing preference": "ugh i hate early morning meetings",
@@ -184,6 +180,13 @@ async def main() -> int:
                         context.add_message(
                             {"role": "assistant", "content": "Sunlight enters a raindrop and"}
                         )
+                    elif name.startswith("continue"):
+                        for role, content in (
+                            ("user", "what are the colors of the rainbow in order"),
+                            ("assistant", "Red, orange, yellow,"),
+                            ("user", "Stop."),
+                        ):
+                            context.add_message({"role": role, "content": content})
                     if heard:
                         context.add_message({"role": "user", "content": heard})
                         reply, calls = await run(context)
@@ -200,6 +203,9 @@ async def main() -> int:
                         "acknowledgment": count <= 8
                         and not re.search(r"\b(sorry|apolog\w*|paris)\b", lower),
                         "cut off": "tokyo" in first and "sunlight enters a raindrop" not in lower,
+                        "continue": all(c in lower for c in ("green", "blue", "violet"))
+                        and "orange" not in lower,
+                        "continue with a change": "violet" in lower and "green" not in lower,
                         "empty calendar": bool(
                             {"get_events", "get_daily_briefing"}.intersection(calls)
                         )

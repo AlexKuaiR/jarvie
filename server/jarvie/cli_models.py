@@ -38,7 +38,8 @@ class SubscriptionLimit(LLMError):
 
 # What the CLIs print when a plan's limit is hit (wording varies by version).
 LIMIT_WORDS = re.compile(
-    r"usage limit|rate[ _-]?limit|limit reached|limit will reset|quota|too many requests|\b429\b",
+    r"usage limit|rate[ _-]?limit|limit reached|limit will reset|quota|too many requests|\b429\b|"
+    r"hit your (\w+ )?limit|credit limit|out of (credits|extra usage)",
     re.I,
 )
 
@@ -421,7 +422,8 @@ class CLIWriter:
 # limit is hit: "codex", "claude-code:opus", "codex,claude-code:sonnet", "api".
 
 DEFAULT_SPECS = {
-    "research": "codex",  # scoring, searches, people finding: frequent, spares Claude
+    # Scoring, searches, people finding: frequent, so Claude is used only at Codex's limit.
+    "research": "codex,claude-code:sonnet",
     "documents": "claude-code:opus",  # cover letters and essays: few, quality first
     "writer": "claude-code:sonnet",  # outreach emails
 }

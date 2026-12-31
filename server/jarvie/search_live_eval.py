@@ -483,7 +483,9 @@ async def run_job(kind: str, heard: str) -> dict:
     print("  searching for real; this can take minutes")
     await asyncio.to_thread(worker.run_pending, worker.WorkerContext())
     job = jobs.get(job["id"])
-    check("the job finished", job["status"] == "done", job["error"] or job["status"])
+    limited = "a plan limit stopped it (warning above); nothing was measured"
+    why = limited if job["status"] == "queued" else job["error"]
+    check("the job finished", job["status"] == "done", why)
     print(f"  result: {(job['result'] or {}).get('summary') or job['result']}")
     return job
 

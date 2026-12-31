@@ -291,6 +291,30 @@ def test_codex_failures():
         Codex(runner=missing).complete("s", "p", {}, web=False)
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Your workspace is out of credits. Add credits to continue using Codex.",
+        "You've reached your workspace credit limit",
+        "You've hit your limit · resets 3pm",
+        "You've hit your session limit · resets 3pm",
+        "You're out of extra usage · resets 3pm",
+    ],
+)
+def test_running_out_of_credits_counts_as_a_plan_limit(message):
+    with pytest.raises(SubscriptionLimit):
+        Codex(runner=FakeRunner((1, "", message, None))).complete("s", "p", {}, web=False)
+
+
+def test_research_falls_back_from_codex_to_claude_by_default(monkeypatch):
+    out_of_credits = Scripted(SubscriptionLimit("codex: out of credits"))
+    claude = Scripted({"summary": "claude"})
+    backends = {"codex": lambda: out_of_credits, "claude-code": lambda model: claude}
+    monkeypatch.setattr(cli_models, "BACKENDS", backends)
+    backend = cli_models.make_agent(cli_models.DEFAULT_SPECS["research"]).backend
+    assert backend.complete("s", "p", {}, True) == {"summary": "claude"}
+
+
 def test_fallback_moves_on_only_for_plan_limits():
     both = Fallback([Scripted(SubscriptionLimit("codex limit")), Scripted({"summary": "claude"})])
     assert both.complete("s", "p", {}, False) == {"summary": "claude"}
@@ -347,7 +371,8 @@ def test_worker_builds_each_role_from_the_profile(tmp_path, monkeypatch):
     ctx.get_agent("documents")
     ctx.get_agent("research")  # cached, not rebuilt
     assert isinstance(ctx.get_writer(), CLIWriter)
-    assert built == [("Recorder", None), ("Recorder", "opus"), ("Recorder", "sonnet")]
+    research = [("Recorder", None), ("Recorder", "sonnet")]  # codex, then its fallback
+    assert built == [*research, ("Recorder", "opus"), ("Recorder", "sonnet")]
 
 
 # --- plan limits in the worker -------------------------------------------------------

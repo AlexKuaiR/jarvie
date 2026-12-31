@@ -57,7 +57,7 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from jarvie import one_session
 from jarvie.career.tools import CAREER_TOOLS
 from jarvie.config import TZ
-from jarvie.interruptions import BackchannelAwareStart
+from jarvie.interruptions import CommandStart, CutReply, PauseGate
 from jarvie.job_notices import JobWatcher, watch_jobs
 from jarvie.job_tools import JOB_TOOLS
 from jarvie.memory.intent import mark_injected
@@ -105,6 +105,11 @@ def system_instruction(today: date) -> str:
         "If the user only acknowledges you ('okay', 'mhm', 'got it'), reply with a word or "
         "two, like 'Sure.', or carry on; don't apologize or start over. If you were cut off, don't repeat what "
         "you already said; respond to what the user just said. "
+        # "Stop" and "continue"; see jarvie/interruptions.py.
+        "If they then say 'continue', your last message ends where you were cut off: say only "
+        "the rest, from the next word, without announcing it. If they add a change, such as "
+        "'continue, but just the morning ones', apply it to the rest. If a search summary was "
+        "cut off, get it again with job_status and say the part they haven't heard. "
         "For example, asked 'how far away is the moon', say 'About 384,000 kilometers.' "
         "Asked 'how do vaccines work', say 'They show your immune system a harmless piece "
         "of a germ, so it's ready for the real thing. Want the details?' "
@@ -202,7 +207,8 @@ async def run_bot(transport: BaseTransport):
     # Stage-2 wake word: while the bot runs, saying "jarvie" opens a turn (any spelling Deepgram
     # may use; see jarvie/wake_phrases.py). Starts awake so you can answer the greeting directly;
     # after `timeout` seconds of silence it goes back to needing the name.
-    wake = AwakeAtStartWakePhrase(phrases=STAGE2_PHRASES, timeout=10.0)
+    reply = CutReply()
+    wake = AwakeAtStartWakePhrase(reply, phrases=STAGE2_PHRASES, timeout=10.0)
 
     @wake.event_handler("on_wake_phrase_detected")
     async def on_wake(strategy, phrase):
@@ -210,16 +216,16 @@ async def run_bot(transport: BaseTransport):
 
     @wake.event_handler("on_wake_phrase_timeout")
     async def on_wake_timeout(strategy):
-        logger.info("WAKE: timed out, say 'jarvie' to talk again")
+        logger.info("WAKE: asleep, say 'jarvie' to talk again")
 
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
             vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=1.0)),
             user_turn_strategies=UserTurnStrategies(
-                # While the bot talks, acknowledgments and noise don't cut it off; see
+                # While the bot talks, only "stop", its name and the like cut it off; see
                 # jarvie/interruptions.py. Replaces Pipecat's VAD and transcription starts.
-                start=[wake, BackchannelAwareStart(min_words=3, names=STAGE2_PHRASES)],
+                start=[wake, CommandStart(reply)],
                 stop=[TurnAnalyzerUserTurnStopStrategy(turn_analyzer=LocalSmartTurnAnalyzerV3())],
             ),
         ),
@@ -232,6 +238,7 @@ async def run_bot(transport: BaseTransport):
             stt,
             SleepCommand(),
             user_aggregator,
+            PauseGate(reply, on_dismiss=wake.sleep),
             llm,
             tts,
             transport.output(),
@@ -251,7 +258,8 @@ async def run_bot(transport: BaseTransport):
         idle_timeout_frames=(BotSpeakingFrame, UserStartedSpeakingFrame),
     )
 
-    # Say when a job search finishes, once nobody is talking. Spoken as written, not via the LLM.
+    # Say when a job search finishes, once nobody is talking and any "stop" is a minute old.
+    # Spoken as written, not via the LLM.
     talking = set()
     job_watcher = JobWatcher()
     job_notice_task = None
@@ -272,6 +280,7 @@ async def run_bot(transport: BaseTransport):
     )
 
     async def speak_notice(text):
+        reply.clear()  # "continue" would now follow the notice, not the reply cut before it
         await task.queue_frames([TTSSpeakFrame(text)])
 
     @task.rtvi.event_handler("on_client_ready")
@@ -279,7 +288,7 @@ async def run_bot(transport: BaseTransport):
         nonlocal job_notice_task
         if job_notice_task is None:
             job_notice_task = asyncio.create_task(
-                watch_jobs(job_watcher, speak_notice, lambda: bool(talking))
+                watch_jobs(job_watcher, speak_notice, lambda: bool(talking) or reply.cut_within(60))
             )
         # Kick off the conversation
         brief = await asyncio.to_thread(briefing)

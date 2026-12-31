@@ -55,7 +55,7 @@ fields = ["quant"]
 # Join several with "," to fall back when one plan's usage limit is hit, e.g.
 # "codex,claude-code:sonnet". Sign in once first: run `codex` and `claude` in a terminal.
 [models]
-research = "codex"               # scoring postings, searches, finding people
+research = "codex,claude-code:sonnet"  # scoring, searches, finding people; Claude at Codex's limit
 documents = "claude-code:opus"   # cover letters and essays
 writer = "claude-code:sonnet"    # outreach emails
 

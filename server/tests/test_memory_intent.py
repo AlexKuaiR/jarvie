@@ -142,8 +142,14 @@ def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
             super().__init__(*args, **kwargs)
             captured["context"] = self
 
-    async def fake_watch_jobs(*args, **kwargs):
-        return None
+    async def fake_watch_jobs(watcher, speak, is_busy):
+        captured["is_busy"] = is_busy
+
+    def fake_strategies(start, stop):
+        captured["start"] = start
+
+    monkeypatch.setattr(bot, "UserTurnStrategies", fake_strategies)
+    monkeypatch.setattr(bot, "Pipeline", lambda steps: captured.update(steps=steps))
 
     for name in (
         "DeepgramSTTService",
@@ -151,10 +157,7 @@ def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
         "OpenAILLMService",
         "SileroVADAnalyzer",
         "LocalSmartTurnAnalyzerV3",
-        "AwakeAtStartWakePhrase",
-        "Pipeline",
         "UsageObserver",
-        "UserTurnStrategies",
         "LLMUserAggregatorParams",
     ):
         monkeypatch.setattr(bot, name, Fake)
@@ -166,6 +169,16 @@ def test_bot_greeting_is_injected_and_marked_and_triggers_a_run(monkeypatch):
     monkeypatch.setattr(bot, "briefing", lambda: "Briefing: 3 emails")
 
     asyncio.run(bot.run_bot(Fake()))
+
+    # A "stop" heard by the start strategy silences the LLM and holds job notices.
+    wake, start = captured["start"]
+    gate = next(s for s in captured["steps"] if isinstance(s, bot.PauseGate))
+    assert captured["steps"].index(gate) == 4  # transport, STT, sleep command, user turns, gate
+    assert isinstance(start, bot.CommandStart)
+    assert start._reply is gate._reply is wake._reply
+    assert not captured["is_busy"]()
+    start._reply.cut()
+    assert captured["is_busy"]()
 
     ctx = captured["context"]
     assert any("Briefing: 3 emails" in str(m["content"]) for m in ctx.get_messages())

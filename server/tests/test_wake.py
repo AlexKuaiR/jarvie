@@ -10,12 +10,13 @@ from pipecat.turns.user_start.wake_phrase_user_turn_start_strategy import (
     WakePhraseUserTurnStartStrategy,
 )
 
+from jarvie.interruptions import CutReply
 from jarvie.wake import AwakeAtStartWakePhrase, SleepCommand
 from jarvie.wake_phrases import is_sleep_command
 
 
 def test_starts_awake():
-    assert AwakeAtStartWakePhrase(phrases=["jarvis"]).state.value == "awake"
+    assert AwakeAtStartWakePhrase(CutReply(), phrases=["jarvis"]).state.value == "awake"
 
 
 def test_pipecat_default_still_starts_idle():
