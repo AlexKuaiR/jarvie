@@ -1,4 +1,5 @@
-"""Schedules use UTC instants. The anchor preserves local wall time across snoozes and DST."""
+"""Schedules use UTC instants. The anchor preserves local wall time across snoozes, DST and
+timezone changes."""
 
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -147,6 +148,37 @@ def _next(row: dict, now: datetime) -> str | None:
     return candidate.astimezone(UTC).isoformat()
 
 
+def _follow_timezone(conn: Connection, now: datetime) -> None:
+    """Keep repeating alerts at the same clock time after the Mac changes timezone."""
+    key = TZ.key
+    # A delivery in progress finishes on its old schedule and is moved on the next check.
+    rows = conn.execute(
+        """SELECT * FROM reminders r WHERE repeat IS NOT NULL AND next_due IS NOT NULL
+        AND timezone<>? AND NOT EXISTS (
+            SELECT 1 FROM reminder_occurrences o WHERE o.reminder_id=r.id
+            AND o.revision=r.revision AND o.status IN ('leased','retry'))""",
+        (key,),
+    ).fetchall()
+    for r in rows:
+        old, new = ZoneInfo(r["timezone"]), ZoneInfo(key)
+        anchor = datetime.fromisoformat(r["anchor"]).astimezone(old)
+        due = datetime.fromisoformat(r["next_due"])
+        row = {
+            **dict(r),
+            "timezone": key,
+            "anchor": anchor.replace(tzinfo=new).astimezone(UTC).isoformat(),
+        }
+        # A snoozed alert is due after a duration, not at a clock time, so it stays put.
+        if due.astimezone(old).time() == anchor.time():
+            moved = due.astimezone(old).replace(tzinfo=new).astimezone(UTC)
+            # Going east can put today's time in the past. Skip it rather than ring late.
+            row["next_due"] = _next(row, now) if moved <= now < due else moved.isoformat()
+        conn.execute(
+            "UPDATE reminders SET timezone=:timezone,anchor=:anchor,next_due=:next_due WHERE id=:id",
+            row,
+        )
+
+
 def _change(
     reminder_id: int,
     revision: int,
@@ -167,6 +199,7 @@ def _change(
             raise ValueError("Reminder cancelled")
         due = row["next_due"]
         anchor = row["anchor"]
+        zone = row["timezone"]
         status = "scheduled"
         if action == "sync":
             if not row["source_type"]:
@@ -202,6 +235,7 @@ def _change(
                 if row["source_type"] or instant(at) <= current:
                     raise ValueError("Choose a future time for an unlinked alert")
                 anchor = due = instant(at).isoformat()
+                zone = TZ.key
             elif message is None or not due:
                 raise ValueError("Provide a message or new time for an active reminder")
         if action in ("dismiss", "snooze") and row["delivered_at"]:
@@ -215,11 +249,12 @@ def _change(
             (reminder_id, revision),
         )
         conn.execute(
-            """UPDATE reminders SET revision=revision+1,message=?,anchor=?,next_due=?,status=?,
+            """UPDATE reminders SET revision=revision+1,message=?,anchor=?,timezone=?,next_due=?,status=?,
             error=NULL,delivered_at=NULL,occurrence_id=NULL WHERE id=?""",
             (
                 row["message"] if message is None else _message(message),
                 anchor,
+                zone,
                 due,
                 status,
                 reminder_id,
@@ -273,6 +308,7 @@ def claim(now: datetime, *, include_links: bool = True) -> dict | None:
     """Reuse the occurrence on lease expiry. Its attempt number fences stale completions."""
     now = instant(now)
     with _transaction() as conn:
+        _follow_timezone(conn, now)
         row = conn.execute(
             """SELECT r.*
             FROM reminders r LEFT JOIN reminder_occurrences o

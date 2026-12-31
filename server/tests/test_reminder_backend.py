@@ -6,12 +6,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from jarvie import autostart, worker
+from jarvie import autostart, config, worker
 from jarvie.config import TZ
 from jarvie.reminders import clock, delivery, store
 
 pytestmark = pytest.mark.usefixtures("temp_db")
-NOW = datetime(2026, 3, 7, 8, tzinfo=TZ)
+NOW = datetime(2026, 3, 7, 8, tzinfo=TZ).astimezone(UTC)
 DUE = datetime(2026, 3, 7, 9, tzinfo=TZ).astimezone(UTC)
 
 
@@ -215,14 +215,83 @@ def test_failed_attempt_retries_same_occurrence():
     assert not store.pending()
 
 
-def test_repeat_keeps_saved_timezone_and_records_acknowledgement(temp_db, monkeypatch):
+def _travel(monkeypatch, zone):
+    monkeypatch.setattr(config, "system_zone", lambda: zone)
+
+
+def _local_due():
+    return datetime.fromisoformat(read()["next_due"]).astimezone(TZ).strftime("%m-%d %H:%M")
+
+
+@pytest.mark.parametrize("repeat, following", [("daily", "03-08"), ("weekly", "03-14")])
+def test_repeating_alerts_keep_their_clock_time_after_travel(monkeypatch, repeat, following):
+    create(repeat=repeat)  # 9 AM Pacific, saved at 8 AM
+    _travel(monkeypatch, "Pacific/Honolulu")  # west, where it is 6 AM
+    output = Fake()
+    clock.tick(output, now=DUE)
+    assert output.sent == [] and _local_due() == "03-07 09:00"
+    clock.tick(output, now=DUE + timedelta(hours=2))
+    assert output.sent == [1] and _local_due() == f"{following} 09:00"
+    # Back home before the next one: still 9 AM, and not a second time today.
+    _travel(monkeypatch, "America/Los_Angeles")
+    clock.tick(output, now=DUE + timedelta(hours=3))
+    assert output.sent == [1] and _local_due() == f"{following} 09:00"
+
+
+def test_going_east_skips_a_time_already_past_there(monkeypatch):
+    create(repeat="daily")
+    _travel(monkeypatch, "America/New_York")  # 11 AM there
+    output = Fake()
+    clock.tick(output, now=NOW)
+    clock.tick(output, now=DUE)
+    assert output.sent == [] and _local_due() == "03-08 09:00"
+
+
+def test_a_missed_repeat_still_rings_once_after_travel(monkeypatch):
+    create(repeat="daily")
+    _travel(monkeypatch, "America/New_York")
+    output = Fake()
+    clock.tick(output, now=DUE + timedelta(hours=1))
+    assert output.sent == [1] and _local_due() == "03-08 09:00"
+
+
+def test_travel_leaves_one_time_and_snoozed_alerts_at_the_same_moment(monkeypatch):
+    create()
+    store.create(message="Daily", repeat="daily", at=DUE, now=NOW)
+    store.snooze(2, 1, 30, now=NOW)
+    _travel(monkeypatch, "America/New_York")
+    clock.tick(Fake(), now=NOW)
+    once, daily = sorted(store.list_reminders(), key=lambda r: r["id"])
+    assert once["next_due"] == DUE.isoformat()
+    assert daily["next_due"] == (NOW + timedelta(minutes=30)).astimezone(UTC).isoformat()
+    clock.tick(Fake(), now=NOW + timedelta(minutes=30))
+    daily = next(r for r in store.list_reminders() if r["id"] == 2)
+    assert daily["next_due"] == "2026-03-08T13:00:00+00:00"  # 9 AM Eastern, daylight time
+
+
+def test_travel_waits_for_a_delivery_in_progress(monkeypatch):
+    create(repeat="daily")
+    claimed = store.claim(DUE)
+    _travel(monkeypatch, "Pacific/Honolulu")
+    assert store.claim(DUE) is None
+    assert store.finish(claimed, DUE)
+    assert store.claim(DUE) is None
+    assert _local_due() == "03-08 09:00"
+
+
+def test_new_time_set_after_travel_is_not_moved(monkeypatch):
+    create(repeat="daily")
+    _travel(monkeypatch, "America/New_York")
+    store.edit(1, 1, at=datetime(2026, 3, 7, 17, tzinfo=TZ), now=NOW)
+    clock.tick(Fake(), now=NOW)
+    assert _local_due() == "03-07 17:00"
+
+
+def test_snooze_records_acknowledgement(temp_db):
     import sqlite3
-    from zoneinfo import ZoneInfo
 
     create(repeat="daily")
-    monkeypatch.setattr(store, "TZ", ZoneInfo("UTC"))
     clock.tick(Fake(), now=DUE)
-    assert read()["next_due"] == (DUE + timedelta(hours=23)).isoformat()
     store.snooze(1, 2, 5, now=DUE)
     with sqlite3.connect(temp_db) as conn:
         assert (

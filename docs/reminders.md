@@ -8,7 +8,7 @@ Jarvie saves reminders in the same SQLite database as tasks. The local worker ch
 |---|---|
 | “Remind me 30 minutes before lab” | Link the exact calendar occurrence. If lab moves from 2 PM to 3 PM before delivery and the refresh succeeds, the alert moves from 1:30 to 2:30. |
 | “Set a timer for 10 minutes” | Save an elapsed interval as a UTC deadline. A daylight-saving change does not add or remove an hour. Manually changing the system clock may affect the result. |
-| “Set a daily alarm for 9 AM” | Follow Jarvie’s configured timezone, currently America/Los_Angeles. Daily and weekly repeats keep local time across daylight-saving changes. An alarm requests sound as well as a notification. |
+| “Set a daily alarm for 9 AM” | Follow the Mac’s current timezone. Daily and weekly repeats keep their clock time across daylight-saving changes and travel, so 9 AM is always 9 AM local. A time already past where you arrive is skipped that day. One-time and snoozed alerts keep the same moment. An alarm requests sound as well as a notification. |
 | Voice session closed | The local worker still requests a desktop notification. Speech is optional and cannot wake a disconnected session. |
 | Someone is speaking | Wait until the turn ends for optional speech. Dismissing the alert while waiting removes it from speech. |
 | Quiet hours, 10 PM through 7:59 AM | Skip optional speech. Desktop requests and explicit alarm sounds still run. macOS Focus, notification settings and volume control what you see and hear. |
