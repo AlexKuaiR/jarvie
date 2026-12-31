@@ -63,6 +63,7 @@ from jarvie.job_tools import JOB_TOOLS
 from jarvie.memory.intent import mark_injected
 from jarvie.memory.tools import MEMORY_TOOLS
 from jarvie.outreach.tools import OUTREACH_TOOLS
+from jarvie.reminders.notices import recover
 from jarvie.tasks.tools import TASK_TOOLS
 
 # Two lines on purpose: tests/test_tasks_tools.py matches the one above as text.
@@ -159,6 +160,7 @@ def system_instruction(today: date) -> str:
 async def run_bot(transport: BaseTransport):
     """Main bot logic."""
     logger.info("Starting bot")
+    await asyncio.to_thread(recover)
 
     # Speech-to-Text service
     # keyterm: tell Deepgram to listen for "Jarvie" (not a dictionary word), so it's transcribed as

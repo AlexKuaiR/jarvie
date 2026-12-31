@@ -376,6 +376,13 @@ def _get_live(service, event_id: str) -> dict | None:
     return None if e.get("status") == "cancelled" else e
 
 
+def live_event(event_id: str) -> dict | None:
+    """Look up a linked occurrence, distinguishing deletion from a failed request."""
+    with _request_lock:
+        event = _get_live(_service(), event_id)
+        return _full_item(event) if event is not None else None
+
+
 def delete_event(event_id: str, *, expected_etag: str, scope: str = "instance") -> None:
     """Delete after an etag check. The resource being deleted counts as deleted if it's gone.
 

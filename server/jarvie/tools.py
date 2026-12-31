@@ -8,6 +8,7 @@ from pipecat.services.llm_service import FunctionCallParams
 from . import agenda, calendar, jobs, literature, note, papers
 from .config import TZ
 from .memory import store as memory_store
+from .reminders.tools import change_reminder, create_reminder, list_reminders
 from .tasks import list_tasks
 from .tasks.tools import item_dict
 
@@ -334,6 +335,9 @@ async def add_paper_note(params: FunctionCallParams, paper_id: str, text: str):
 
 
 ALL_TOOLS = [
+    list_reminders,
+    create_reminder,
+    change_reminder,
     get_events,
     get_daily_briefing,
     get_note,

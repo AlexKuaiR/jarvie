@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Reminders, alarms and timers</h1>
+{% if worker_running %}<p>Worker running</p>{% else %}
+<p role="alert">Worker offline. Alerts need a running worker. <code>{{ start_worker }}</code></p>
+{% endif %}
+<h2>New alert</h2>
+<p>Choose one schedule. Enter times with a UTC offset, for example 2027-05-10T09:00:00-07:00.</p>
+<form method="post" action="/reminders">
+  <label>Kind <select name="kind"><option>reminder</option><option>alarm</option><option>timer</option></select></label>
+  <label>Message <input name="message" required></label>
+  <fieldset><legend>Fixed time</legend>
+    <label>At <input name="at"></label>
+    <label>Repeat <select name="repeat"><option value="">Once</option><option>daily</option><option>weekly</option></select></label>
+  </fieldset>
+  <fieldset><legend>Timer</legend><label>Seconds <input type="number" min="1" name="seconds"></label></fieldset>
+  <fieldset><legend>Linked alert</legend>
+    <label>Source <select name="source_type"><option value="">None</option><option>task</option><option>event</option></select></label>
+    <label>Exact ID from <a href="/agenda">Agenda</a> <input name="source_id"></label>
+    <label>Minutes before <input name="offset_minutes" type="number" value="0"></label>
+  </fieldset>
+  <button>Create alert</button>
+</form>
+{% for row in rows %}
+<article>
+  <h2>#{{ row.id }} {{ row.kind }} · {{ row.message }}</h2>
+  <p>{{ row.status }} · Next due {{ row.next_due or "—" }} · {{ row.repeat or "Once" }} · Revision {{ row.revision }}</p>
+  {% if row.error %}<p role="alert">{{ row.error }}</p>{% endif %}
+  {% if row.source_type %}
+  <p>{{ row.source_type }} {{ row.source_id }} · {{ row.offset_minutes }} minutes before · Last checked {{ row.source_checked_at or "never" }}</p>
+  {% if row.source_error %}<p role="alert">{{ row.source_error }}</p>{% endif %}
+  {% endif %}
+  {% for action in ["edit", "snooze", "dismiss", "cancel"] %}
+  <form method="post" action="/reminders/{{ row.id }}/{{ action }}">
+    <input type="hidden" name="revision" value="{{ row.revision }}">
+    {% if action == "edit" %}
+    <label>Message <input name="message" required value="{{ row.message }}"></label>
+    {% if not row.source_type %}<label>New time with offset (optional) <input name="at"></label>{% endif %}
+    {% elif action == "snooze" %}
+    <label>Minutes <input type="number" name="minutes" min="1" value="10" required></label>
+    {% endif %}
+    <button>{{ action|capitalize }}</button>
+  </form>
+  {% endfor %}
+</article>
+{% else %}
+<p>No alerts yet.</p>
+{% endfor %}
+{% endblock %}

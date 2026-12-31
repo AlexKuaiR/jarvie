@@ -8,6 +8,7 @@ from loguru import logger
 from . import calendar, jobs
 from .career import postings
 from .config import TZ
+from .reminders import store
 from .tasks import list_tasks
 from .tasks.tools import item_dict, undated_tasks
 
@@ -95,6 +96,12 @@ def daily_briefing(days: int = 1, *, now: datetime | None = None) -> dict:
         "items": items,
         "overdue": [item_dict(t, today) for t in list_tasks(overdue_before=today.isoformat())],
         "undated": [item_dict(t, today) for t in undated_tasks(UNDATED_LIMIT)],
+        "reminders": [
+            row
+            for row in store.list_reminders()
+            if row["status"] == "ringing"
+            or (row["next_due"] and datetime.fromisoformat(row["next_due"]) < end)
+        ],
         "jobs": recent_jobs,
         "calendar_available": calendar_available,
     }

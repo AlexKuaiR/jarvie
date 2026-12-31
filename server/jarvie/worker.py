@@ -23,6 +23,8 @@ from loguru import logger
 from . import jobs
 from .cli_models import SubscriptionLimit
 from .llm import AgentModel, LLMError, Usage, WriterModel
+from .reminders import clock, sources
+from .reminders import store as reminders
 
 
 @dataclass
@@ -94,11 +96,13 @@ HANDLERS: dict[str, Handler] = {}
 # kind -> whether a job with these params calls a model. Jobs that don't (a board-only
 # search, an email lookup) still run after the daily AI budget is spent.
 USES_AI: dict[str, Callable[[dict], bool]] = {}
+
+
 # Things to do every loop besides jobs, e.g. send scheduled email. Each takes the context.
 TICKS: list[Callable[[WorkerContext], None]] = []
 # Checks that say "keep running" for an auto-started worker even with no jobs queued,
 # e.g. outreach emails scheduled to send later.
-BUSY_CHECKS: list[Callable[[], bool]] = []
+BUSY_CHECKS: list[Callable[[], bool]] = [reminders.pending]
 
 
 def handler(kind: str, uses_ai: Callable[[dict], bool] = lambda params: True):
@@ -258,8 +262,17 @@ def main(argv: list[str] | None = None) -> None:
     logger.info("worker started (daily budget ${:.2f})", daily_budget())
     beat = Heartbeat()
     beat.start()
+    ready = threading.Event()
+    refresh = threading.Thread(
+        target=sources.run, args=(stop, ready), name="reminder-sources", daemon=True
+    )
+    timer = threading.Thread(
+        target=clock.run, args=(stop,), kwargs={"ready": ready}, name="reminders", daemon=True
+    )
     idle_since = time.time()
     try:
+        refresh.start()
+        timer.start()
         while not stop.is_set():
             run_pending(ctx, stop)
             run_ticks(ctx)
@@ -280,6 +293,10 @@ def main(argv: list[str] | None = None) -> None:
             stop.wait(args.poll)
     finally:
         stop.set()
+        if timer.is_alive():
+            timer.join()
+        if refresh.is_alive():
+            refresh.join(timeout=5)
         beat.stop()
     logger.info("worker stopped")
 

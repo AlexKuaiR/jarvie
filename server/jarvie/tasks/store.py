@@ -148,11 +148,15 @@ def _read() -> Iterator[Connection]:
 
 
 @contextmanager
-def _write() -> Iterator[Connection]:
+def _write(*, refresh_links: bool = False) -> Iterator[Connection]:
     """One transaction: committed on success, rolled back on any exception."""
     with _connection() as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         yield conn
+    if refresh_links:
+        from ..reminders import sources
+
+        sources.refresh("task")
 
 
 def _has_deadlines(conn: Connection) -> bool:
@@ -396,7 +400,7 @@ def update(task_id: int, *, expected_revision: int | None = None, **fields) -> i
     if not fields:
         raise ValueError("nothing to update")
     _check_fields(fields)
-    with _write() as conn:
+    with _write(refresh_links=True) as conn:
         r = _row(conn, task_id)
         if expected_revision is not None and r["revision"] != expected_revision:
             raise TaskConflict(
@@ -482,7 +486,7 @@ def complete(task_id: int, *, include_subtasks: bool = False) -> Task | None:
     Raises TaskNotFound, or OpenSubtasks (changing nothing) when the task has open subtasks and
     include_subtasks is False; with it, those subtasks are completed too.
     """
-    with _write() as conn:
+    with _write(refresh_links=True) as conn:
         r = _row(conn, task_id)
         open_ids = _open_subtasks(conn, task_id)
         if open_ids and not include_subtasks:
@@ -503,7 +507,7 @@ def cancel(task_id: int, *, stop_series: bool = False) -> Task | None:
     For a repeating task this skips one occurrence and returns the next, unless stop_series,
     which also ends the series and returns None.
     """
-    with _write() as conn:
+    with _write(refresh_links=True) as conn:
         r = _row(conn, task_id)
         open_ids = _open_subtasks(conn, task_id)
         for sub in open_ids:
@@ -538,7 +542,7 @@ def update_series(task_id: int, repeat: dict) -> Task:
     the first scheduled day from today. Raises ValueError for a task that doesn't repeat.
     """
     rule = parse_rule(repeat)
-    with _write() as conn:
+    with _write(refresh_links=True) as conn:
         r = _row(conn, task_id)
         if r["series_id"] is None:
             raise ValueError(f"task {task_id} does not repeat")

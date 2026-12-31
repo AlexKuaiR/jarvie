@@ -432,6 +432,10 @@ def apply(change_id: int, *, now: datetime | None = None) -> Change:
         raise
     # A racing apply of the same create may have recorded `failed`; the event exists, so say so.
     _set(change_id, ("applying", "failed"), status="applied", result_etag=etag, error=None)
+    if change.action != "create":
+        from ..reminders import sources
+
+        sources.refresh("event")
     log.info("calendar change %s applied (action=%s)", change_id, change.action)
     return get(change_id)
 

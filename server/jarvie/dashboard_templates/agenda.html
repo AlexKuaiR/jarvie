@@ -6,6 +6,15 @@
 <p class="muted">Google Calendar is unavailable. Local tasks and jobs are shown below.</p>
 {% endif %}
 
+{% if day.reminders %}
+<h2><a href="/reminders">Active alerts</a></h2>
+<ul>
+{% for row in day.reminders %}
+<li>#{{ row.id }} {{ row.kind }} · {{ row.message }} · {{ row.status }}{% if row.next_due %} · {{ row.next_due }}{% endif %}</li>
+{% endfor %}
+</ul>
+{% endif %}
+
 {% if day.overdue %}
 <h2>Overdue tasks</h2>
 <ul>
@@ -26,7 +35,7 @@
       {% if item.source == "calendar" and item.all_day %}All day ·
       {% elif not item.all_day and item.start[:10] != item.day %}Ongoing ·
       {% elif not item.all_day %}<time datetime="{{ item.start }}">{{ item.start[11:16] }}</time> ·{% endif %}
-      {{ sources[item.source] }}
+      {{ sources[item.source] }}{% if item.source in ("task", "calendar") and item.id %} #{{ item.id }}{% endif %}
     </span>
     {% if item.href %}<a href="{{ item.href }}">{{ item.title }}</a>{% elif item.source == "task" %}<a href="/tasks/{{ item.id }}">{{ item.title }}</a>{% else %}{{ item.title }}{% endif %}
     {% if item.source == "task" and item.priority == 1 %}<span class="pill bad">P1</span>{% endif %}
