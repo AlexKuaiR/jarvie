@@ -676,7 +676,11 @@ async def run_calendar() -> None:
 
     reset()
     today = datetime.now(TZ).date()
-    this_week = f"teamsync_{today - timedelta(days=today.weekday()):%Y%m%d}"
+    monday = today - timedelta(days=today.weekday())
+    # On a Sunday this week's Monday is past, so the next instance is also a fair reading.
+    this_week = {f"teamsync_{day:%Y%m%d}" for day in (monday, monday + timedelta(weeks=1))}
+    if today.weekday() != 6:
+        this_week = {f"teamsync_{monday:%Y%m%d}"}
     s = await Session.open("6. Cancel one occurrence")
     reply, _ = await s.say("cancel just this weeks one of the uh weekly thing")
     deletes = proposals(s, "delete")
@@ -684,7 +688,7 @@ async def run_calendar() -> None:
     verify(
         s,
         "proposes deleting this week's instance only",
-        change is not None and change.scope == "instance" and change.event_id == this_week,
+        change is not None and change.scope == "instance" and change.event_id in this_week,
         reply,
     )
 

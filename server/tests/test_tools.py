@@ -167,6 +167,7 @@ def test_get_events_asks_for_the_right_day(monkeypatch):
         "end": "e",
         "location": None,
         "all_day": False,
+        "declined": False,
     }
 
     def fake_agenda_events(start, end):

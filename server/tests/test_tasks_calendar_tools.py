@@ -261,6 +261,7 @@ def test_unauthorized_proposal_names_the_command_and_writes_no_row(monkeypatch, 
     setup_calendar(monkeypatch, tmp_path, scopes=READONLY)
     result = run(propose_event_change, **asked)
     assert "--authorize" in result["error"]
+    assert "authorized" in result["say"]
     assert changes.recent() == []
 
 
@@ -305,7 +306,7 @@ def test_get_events_gives_ids_but_no_etag(monkeypatch, tmp_path):
     setup_calendar(monkeypatch, tmp_path, events=[event])
     (found,) = run(tools.get_events)["events"]
     assert found["id"] == "abc"
-    assert set(found) == {"id", "title", "start", "end", "location", "all_day"}
+    assert set(found) == {"id", "title", "start", "end", "location", "all_day", "declined"}
 
 
 def test_get_events_logs_no_event_text(monkeypatch, logged):

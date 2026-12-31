@@ -476,6 +476,15 @@ async def propose_event_change(
             scope,
             location,
         )
+    except calendar.CalendarNotAuthorized as exc:
+        # The error holds a shell command; "say" is the spoken version.
+        await params.result_callback(
+            {
+                "error": str(exc),
+                "say": "Tell the user calendar writing isn't authorized yet; don't read the command.",
+            }
+        )
+        return
     except (ValueError, calendar.CalendarError) as exc:
         await params.result_callback({"error": str(exc)})
         return
