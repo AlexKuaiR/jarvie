@@ -4,6 +4,10 @@ import pytest
 
 from jarvie import config, db
 
+# Tests expect Pacific times wherever the Mac is. Set on import, before test modules build
+# their constants.
+config.system_zone = lambda: config.HOME_ZONE
+
 
 @pytest.fixture
 def temp_db(tmp_path, monkeypatch):
