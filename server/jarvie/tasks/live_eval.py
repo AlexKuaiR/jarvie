@@ -40,7 +40,7 @@ from jarvie.tools import briefing, get_daily_briefing, get_events
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1")
 TOOLS: list = []  # the current part's schemas and functions; see use_tools()
 BY_NAME: dict = {}
-PROMPT = bot.system_instruction(datetime.now(TZ).date())
+PROMPT = bot.system_instruction(datetime.now(TZ))
 
 client: AsyncOpenAI  # created in main(), so importing needs no key
 failures: list[str] = []

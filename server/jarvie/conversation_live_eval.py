@@ -92,7 +92,7 @@ async def main() -> int:
             return 1
 
         model = os.getenv("OPENAI_MODEL", "gpt-4.1")
-        prompt = bot.system_instruction(datetime.now(bot.TZ).date())
+        prompt = bot.system_instruction(datetime.now(bot.TZ))
         print(f"Model: {model}")
 
         async with AsyncOpenAI() as client:

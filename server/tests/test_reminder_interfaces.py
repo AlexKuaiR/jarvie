@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -44,7 +44,7 @@ def test_voice_and_dashboard(row, monkeypatch):
     assert "&lt;Tea&gt;" in web.get("/agenda").text
     create = Mock(return_value=row)
     monkeypatch.setattr(store, "create", create)
-    assert "error" in voice(tools.create_reminder, message="Tea", at="2030-01-01T09:00")
+    assert "error" in voice(tools.create_reminder, message="Tea", at="2030-01-01")
     create.assert_not_called()
     response = web.post(
         "/reminders",
@@ -133,6 +133,51 @@ def test_ambiguous_task_time_and_conflicting_schedule_do_not_create(monkeypatch)
     assert "unambiguous" in voice(tools.create_reminder, **link)["error"]
     assert "error" in voice(tools.create_reminder, **link, at="2030-01-01T12:00Z")
     create.assert_not_called()
+
+
+def test_voice_times_are_local_and_relative_times_work_for_any_kind():
+    def due(**kwargs):
+        row = voice(tools.create_reminder, message="Tea", **kwargs)["reminder"]
+        return row, datetime.fromisoformat(row["next_due"])
+
+    # 5 PM in Los Angeles, in winter and in summer, also when read back.
+    assert due(kind="alarm", at="2030-01-01T17:00")[1] == datetime(2030, 1, 2, 1, tzinfo=UTC)
+    row, summer = due(kind="alarm", at="2030-07-01T17:00")
+    assert summer == datetime(2030, 7, 2, 0, tzinfo=UTC)
+    assert row["next_due"] == "2030-07-01T17:00:00-07:00"
+    assert "2030-07-01T17:00:00-07:00" in [
+        r["next_due"] for r in voice(tools.list_reminders)["reminders"]
+    ]
+    assert due(at="2030-01-01T17:00-05:00")[1] == datetime(2030, 1, 1, 22, tzinfo=UTC)
+    moved = voice(
+        tools.change_reminder,
+        action="edit",
+        reminder_id=row["id"],
+        revision=row["revision"],
+        at="2030-07-01T18:00",
+    )["reminder"]
+    assert datetime.fromisoformat(moved["next_due"]) == datetime(2030, 7, 2, 1, tzinfo=UTC)
+    before = datetime.now(UTC)
+    row, at = due(seconds=7200)
+    assert row["kind"] == "reminder"
+    assert timedelta(0) <= at - before - timedelta(hours=2) < timedelta(seconds=30)
+
+
+@pytest.mark.parametrize(
+    "when",
+    [
+        {"at": "2020-01-01T09:00"},
+        {"at": "2030-03-10T02:30"},  # skipped by the spring clock change
+        {"at": "2030-11-03T01:30"},  # happens twice in the fall
+        {"at": "2030-01-01T09:00", "seconds": 60},
+        {"seconds": 0},
+        {"seconds": 10**15},
+    ],
+)
+def test_unusable_times_report_the_current_time_and_save_nothing(when):
+    result = voice(tools.create_reminder, message="Tea", **when)
+    assert "error" in result and f"{datetime.now(TZ):%Y-%m-%d}" in result["now"]
+    assert store.list_reminders() == []
 
 
 def test_shared_store_prevents_stale_dashboard_edit():

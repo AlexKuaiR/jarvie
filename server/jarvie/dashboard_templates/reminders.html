@@ -10,7 +10,7 @@
   <label>Kind <select name="kind"><option>reminder</option><option>alarm</option><option>timer</option></select></label>
   <label>Message <input name="message" required></label>
   <fieldset><legend>Fixed time</legend>
-    <label>At <input name="at"></label>
+    <label>At, like 2026-12-31T17:00 <input name="at"></label>
     <label>Repeat <select name="repeat"><option value="">Once</option><option>daily</option><option>weekly</option></select></label>
   </fieldset>
   <fieldset><legend>Timer</legend><label>Seconds <input type="number" min="1" name="seconds"></label></fieldset>
@@ -35,7 +35,7 @@
     <input type="hidden" name="revision" value="{{ row.revision }}">
     {% if action == "edit" %}
     <label>Message <input name="message" required value="{{ row.message }}"></label>
-    {% if not row.source_type %}<label>New time with offset (optional) <input name="at"></label>{% endif %}
+    {% if not row.source_type %}<label>New time, like 2026-12-31T17:00 (optional) <input name="at"></label>{% endif %}
     {% elif action == "snooze" %}
     <label>Minutes <input type="number" name="minutes" min="1" value="10" required></label>
     {% endif %}

@@ -1,7 +1,7 @@
 import asyncio
 import re
 import threading
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -272,8 +272,9 @@ def test_unknown_id():
 def test_prompt_spells_out_the_next_seven_days_across_new_year():
     import bot  # safe: conftest stubs load_dotenv, so no .env is read
 
-    text = bot.system_instruction(date(2026, 12, 27))
+    text = bot.system_instruction(datetime(2026, 12, 27, 17, 5))
     assert "Today is Sunday, December 27, 2026 (2026-12-27). " in text
+    assert "This conversation started at 17:05; " in text
     assert (
         "The next seven days are Monday 2026-12-28, Tuesday 2026-12-29, "
         "Wednesday 2026-12-30, Thursday 2026-12-31, Friday 2027-01-01, "
@@ -287,8 +288,8 @@ def test_bot_registers_tools_and_guidance():
     assert LLMContext(messages=[], tools=MEMORY_TOOLS).tools
     import bot  # safe: conftest stubs load_dotenv, so no .env is read
 
-    assert "system_instruction=system_instruction(today)" in source
-    text = bot.system_instruction(date(2026, 1, 5))
+    assert "system_instruction=system_instruction(datetime.now(TZ))" in source
+    text = bot.system_instruction(datetime(2026, 1, 5))
     assert "say the saved summary in one short line" in text
     # A field test read "Remember how I liked…" as a save and denied having past sessions.
     assert "call recall_memory before asking them to repeat it" in text

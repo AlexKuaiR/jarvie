@@ -22,7 +22,7 @@ Run the bot using::
 
 import asyncio
 import os
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from dotenv import load_dotenv
 from loguru import logger
@@ -80,16 +80,17 @@ load_dotenv(override=True)
 GREETING = "Greet the user in one or two short sentences."
 
 
-def system_instruction(today: date) -> str:
-    """The LLM system prompt; also used by the live evals."""
+def system_instruction(now: datetime) -> str:
+    """The LLM system prompt; also used by the live evals. `now` is when the session starts."""
     # Dates to copy, not work out: a live eval on December 27, 2026 booked "friday" as
     # 2026-01-01, even when told that January meant next year.
-    next_days = ", ".join(f"{today + timedelta(days=n):%A %Y-%m-%d}" for n in range(1, 8))
+    next_days = ", ".join(f"{now + timedelta(days=n):%A %Y-%m-%d}" for n in range(1, 8))
     return (
         "You are Jarvie, a voice assistant in a spoken conversation. "
-        f"Today is {today:%A, %B %d, %Y} ({today:%Y-%m-%d}). "
+        f"Today is {now:%A, %B %d, %Y} ({now:%Y-%m-%d}). "
         f"The next seven days are {next_days}. Copy these dates, including the year, into "
         "tool calls, but never say them aloud in that form. "
+        f"This conversation started at {now:%H:%M}; it is later than that now. "
         # Conversation style first; field testing found replies far too long for speech.
         "Talk the way people talk to each other, not the way a document reads. "
         "Answer in one or two short sentences, about 30 words at most: lead with the "
@@ -178,8 +179,6 @@ async def run_bot(transport: BaseTransport):
         ),
     )
 
-    today = datetime.now(TZ).date()
-
     # LLM service. The system prompt lives here, not as a "system" message in LLMContext:
     # Pipecat deprecated that in 1.9 (removed in 2.0) because the service composes its own
     # instructions (tool guidance etc.) around this one.
@@ -187,7 +186,7 @@ async def run_bot(transport: BaseTransport):
         api_key=os.getenv("OPENAI_API_KEY"),
         settings=OpenAILLMService.Settings(
             model=os.getenv("OPENAI_MODEL", "gpt-4.1"),
-            system_instruction=system_instruction(today),
+            system_instruction=system_instruction(datetime.now(TZ)),
         ),
     )
 

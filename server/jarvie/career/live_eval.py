@@ -6,7 +6,7 @@ No worker, profile, audio, board fetches, or database. Three API calls per case.
 
 import json
 import os
-from datetime import date
+from datetime import datetime
 
 from openai import OpenAI
 from pipecat.adapters.services.open_ai_adapter import OpenAILLMAdapter
@@ -158,7 +158,7 @@ def main() -> int:
     with OpenAI(base_url="https://api.openai.com/v1", max_retries=0, timeout=45) as client:
         for name, summary in cases().items():
             try:
-                run_case(client, system_instruction(date(2026, 12, 18)), summary)
+                run_case(client, system_instruction(datetime(2026, 12, 18, 12)), summary)
             except AssertionError as exc:
                 print(f"FAIL {name}: {exc}")
                 failures += 1

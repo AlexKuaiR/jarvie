@@ -15,6 +15,14 @@ def active(row: dict) -> bool:
     return bool(row["next_due"]) or row["status"] in ("scheduled", "ringing")
 
 
+def local(value: str) -> datetime:
+    """An ISO date and time without an offset, in Jarvie's timezone."""
+    at = datetime.fromisoformat(value).replace(tzinfo=TZ)
+    if at.utcoffset() != at.replace(fold=1).utcoffset():  # skipped or repeated by a clock change
+        raise ValueError("Choose an unambiguous local time")
+    return at
+
+
 def due(source_type: str, source_id: str, offset_minutes: int) -> datetime | None:
     if not isinstance(source_id, str) or not source_id.strip() or type(offset_minutes) is not int:
         raise ValueError("Specify an exact source ID and integer offset")
@@ -29,9 +37,7 @@ def due(source_type: str, source_id: str, offset_minutes: int) -> datetime | Non
             return None
         if not task.due_date or not task.due_time:
             return None
-        start = datetime.fromisoformat(f"{task.due_date}T{task.due_time}").replace(tzinfo=TZ)
-        if start.utcoffset() != start.replace(fold=1).utcoffset():
-            raise ValueError("Choose an unambiguous local task time")
+        start = local(f"{task.due_date}T{task.due_time}")
     elif source_type == "event":
         try:
             event = calendar.live_event(source_id)

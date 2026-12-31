@@ -1,23 +1,24 @@
 """Shared reminder commands and Pipecat tools."""
 
 import asyncio
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta
 
 from pipecat.services.llm_service import FunctionCallParams
 
 from .. import jobs
+from ..config import TZ
 from . import sources, store
 
 
 def _instant(value: str | None) -> datetime | None:
     if value is None:
         return None
-    if not isinstance(value, str):
-        raise ValueError("Specify an ISO datetime with a UTC offset")
+    # fromisoformat reads a date alone as midnight.
+    if not isinstance(value, str) or not {"T", " "} & set(value):
+        raise ValueError("Specify an ISO date and time")
     at = datetime.fromisoformat(value)
-    if at.tzinfo is None:
-        raise ValueError("Specify date and time with a UTC offset")
-    return at
+    return sources.local(value) if at.tzinfo is None else at
 
 
 def create(
@@ -37,6 +38,13 @@ def create(
         instant = sources.due(source_type, source_id, offset_minutes)
         if instant is None:
             raise ValueError("Source missing or no longer active")
+    elif kind != "timer" and seconds is not None:
+        if at or type(seconds) is not int or seconds <= 0:
+            raise ValueError("Specify a time or a positive number of seconds, not both")
+        try:
+            instant, seconds = datetime.now(TZ) + timedelta(seconds=seconds), None
+        except OverflowError as exc:
+            raise ValueError("Too far in the future") from exc
     return store.create(
         message=message,
         kind=kind,
@@ -69,13 +77,23 @@ def change(
     raise ValueError("Specify one action with its required fields")
 
 
-async def _reply(params: FunctionCallParams, command, *args) -> None:
+def _spoken(row: dict) -> dict:
+    """The row with its next time in Jarvie's timezone; stored in UTC, it would be read out wrong."""
+    due = row["next_due"]
+    return {**row, "next_due": due and datetime.fromisoformat(due).astimezone(TZ).isoformat()}
+
+
+async def _reply(params: FunctionCallParams, command: Callable[..., dict | list], *args) -> None:
     try:
         result = await asyncio.to_thread(command, *args)
-        key = "reminders" if isinstance(result, list) else "reminder"
-        response = {key: result, "worker_running": await asyncio.to_thread(jobs.worker_running)}
+        response: dict = (
+            {"reminders": [_spoken(row) for row in result]}
+            if isinstance(result, list)
+            else {"reminder": _spoken(result)}
+        )
+        response["worker_running"] = await asyncio.to_thread(jobs.worker_running)
     except ValueError as exc:
-        response = {"error": str(exc)}
+        response = {"error": str(exc), "now": f"{datetime.now(TZ):%A %Y-%m-%d %H:%M}"}
     await params.result_callback(response)
 
 
@@ -100,8 +118,9 @@ async def create_reminder(
     Args:
         message: What to announce.
         kind: reminder, alarm or timer.
-        at: ISO datetime with explicit UTC offset for a reminder or alarm.
-        seconds: Timer duration instead of at.
+        at: Local date and time for a reminder or alarm, like 2026-12-31T17:00, without a UTC
+            offset. For a time already past today, use tomorrow.
+        seconds: Time from now, instead of at. Use it for every timer and for "in two hours".
         repeat: daily or weekly for a fixed-time alert.
         source_type: task or event instead of at. Look up the exact occurrence first.
         source_id: Exact task or calendar occurrence ID from the lookup, as a string.
@@ -129,7 +148,7 @@ async def change_reminder(
         reminder_id: Exact ID from list_reminders.
         revision: Revision from that same row.
         message: Replacement message for edit only.
-        at: Replacement ISO datetime with explicit UTC offset for edit only.
+        at: Replacement local date and time for edit only, like 2026-12-31T17:00.
         minutes: Snooze duration for snooze only.
     """
     await _reply(params, change, action, reminder_id, revision, message, at, minutes)
