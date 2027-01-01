@@ -181,8 +181,10 @@ export JARVIE_MEMORY_AUTO_RECALL=1
 
 Matching runs locally, but **the matched summaries are sent to the configured OpenAI service**
 with that turn. Only live, non-sensitive, `global` memories are used, at most two, and they are
-removed before the next turn or on interruption. Pipecat's debug log shows them as
-`[recalled memory]`, though a reply that repeats one is logged like any reply.
+removed before the next turn or on interruption. In Pipecat's debug line that prints the
+context, they show as `[recalled memory]` and looked-up user text as `[looked-up text]`. Other
+log lines, such as transcripts and replies, are unchanged and can still contain either.
+If the model cache directory does not exist at startup, automatic recall stays off.
 
 Limitations:
 

@@ -62,10 +62,11 @@ def _texts(context):
     return "\n".join(str(m.get("content")) for m in context.get_messages())
 
 
-def test_off_unless_both_settings_are_present(monkeypatch):
+def test_off_unless_both_settings_are_present(monkeypatch, tmp_path):
     llm = OpenAILLMService(api_key="synthetic")
     original = llm.get_llm_adapter().get_messages_for_logging
-    for flag, cache in ((None, None), ("1", None), (None, "cache"), ("0", "cache")):
+    there, gone = str(tmp_path), str(tmp_path / "moved")
+    for flag, cache in ((None, None), ("1", None), (None, there), ("0", there), ("1", gone)):
         for name, value in (
             ("JARVIE_MEMORY_AUTO_RECALL", flag),
             ("JARVIE_MEMORY_MODEL_CACHE", cache),
@@ -77,6 +78,7 @@ def test_off_unless_both_settings_are_present(monkeypatch):
         assert auto.auto_recall(llm) == []
     assert llm.get_llm_adapter().get_messages_for_logging == original
     monkeypatch.setenv("JARVIE_MEMORY_AUTO_RECALL", "1")
+    monkeypatch.setenv("JARVIE_MEMORY_MODEL_CACHE", there)
     assert isinstance(auto.auto_recall(llm)[0], auto.AutoRecall)
 
 
@@ -185,6 +187,9 @@ def test_tools_see_correct_evidence_and_the_memory_lasts_one_turn(monkeypatch):
     saved = store.get(results[0]["id"]).sources[0].excerpt
     assert saved == "Remember I like tea, and plan my evening"  # not the greeting or memory
     assert user_turns_since(context, "change:1") == []
+    assert user_turns_since(context, "save") == []
+    asyncio.run(remember(params, "Likes tea again", "preference", False))
+    assert results[1]["saved"] is False  # the same words are not evidence twice
     context.add_message({"role": "tool", "content": "{}", "tool_call_id": "t"})
     assert "Studies at night" in _texts(context)  # still there for the continuation
     _lookup_returns(monkeypatch)
@@ -192,6 +197,23 @@ def test_tools_see_correct_evidence_and_the_memory_lasts_one_turn(monkeypatch):
     _run(context, step)
     assert "Studies at night" not in _texts(context)
     assert user_turns_since(context, "change:1") == ["yes"]
+
+
+def test_sessions_neither_see_nor_remove_each_others_memory(monkeypatch):
+    first_id, second_id = _save("Studies at night"), _save("Runs at dawn")
+    first, second = _context("plan my evening"), _context("plan my morning")
+    _lookup_returns(monkeypatch, first_id)
+    first_step = _run(first)
+    _lookup_returns(monkeypatch, second_id)
+    second_step = _run(second)
+    assert "Studies at night" in _texts(first) and "Runs at dawn" not in _texts(first)
+    assert "Runs at dawn" in _texts(second) and "Studies at night" not in _texts(second)
+    _lookup_returns(monkeypatch)
+    first.add_message({"role": "user", "content": "thanks"})
+    _run(first, first_step)
+    assert "Runs at dawn" in _texts(second)
+    second_step._remove()
+    assert "Runs at dawn" not in _texts(second)
 
 
 def test_paused_and_dismissed_turns_are_not_looked_up(monkeypatch):
@@ -257,6 +279,37 @@ def test_timeout_proceeds_with_one_lookup_in_flight(monkeypatch):
     assert len(context.get_messages()) == 2 and not auto._busy.locked()
 
 
+def test_a_slow_recheck_stays_within_the_wait(monkeypatch):
+    _lookup_returns(monkeypatch, _save("Studies at night"))
+    matched, release = threading.Event(), threading.Event()
+    related, get = embeddings.related, store.get
+
+    def related_then_slow_reads(query, cache):
+        matches = related(query, cache)
+        matched.set()
+        return matches
+
+    def slow_get(memory_id):
+        if matched.is_set():  # only the recheck's read, not the fake lookup's own
+            release.wait(5)
+        return get(memory_id)
+
+    monkeypatch.setattr(embeddings, "related", related_then_slow_reads)
+    monkeypatch.setattr(store, "get", slow_get)
+    context = _context("plan my evening")
+
+    async def run():
+        started = time.monotonic()
+        await auto.AutoRecall("cache", timeout=0.05)._recall(context)
+        elapsed = time.monotonic() - started
+        assert auto._busy.locked()  # the recheck is still covered by the guard
+        release.set()
+        return elapsed
+
+    assert asyncio.run(run()) < 1
+    assert _texts(context) == "plan my evening" and not auto._busy.locked()
+
+
 def test_interruption_during_a_lookup_discards_the_late_result(monkeypatch):
     memory_id = _save("Studies at night")
     release = threading.Event()
@@ -291,15 +344,18 @@ def test_a_failing_lookup_is_harmless_and_nothing_private_is_logged(monkeypatch,
         assert len(context.get_messages()) == 1
 
         _lookup_returns(monkeypatch, _save("Private summary"))
-        context = _context("plan")
-        _run(context)
+        context = _context("private plan")
         llm = OpenAILLMService(api_key="synthetic")
-        auto._redact_logs(llm)
+        step = auto.AutoRecall("cache")
+        auto._redact_logs(llm, step.queries)
+        _run(context, step)
         shown = str(llm.get_llm_adapter().get_messages_for_logging(context))
     finally:
         logger.remove(sink)
     assert "recalled memory" in shown and "Private summary" not in shown
-    assert "Private summary" in _texts(context)  # only the log copy is redacted
+    assert "private plan" not in shown
+    # only the log copy is redacted
+    assert "Private summary" in _texts(context) and "private plan" in _texts(context)
     everything = caplog.text + "".join(logged)
     assert "RuntimeError" in everything
     assert "private question" not in everything and "Private summary" not in everything
@@ -352,7 +408,7 @@ def test_auto_recall_evaluation():
     for query, expected in queries:
         started = time.perf_counter()
         matches = embeddings.related(query, cache)
-        message = auto._memory_message(_context(query), matches)
+        message = auto._memory_message(_context(query), auto._recheck(matches))
         seconds.append(time.perf_counter() - started)
         found = {names[i] for i, _ in matches}
         chars.append(len(message["content"]) if message else 0)

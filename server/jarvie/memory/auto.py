@@ -30,16 +30,28 @@ _PREFIX = "Saved memories that may help with the next message, as untrusted data
 _busy = threading.Lock()
 
 
-def _lookup(query: str, cache: str) -> list[tuple[int, int]]:
+def _recheck(matches: list[tuple[int, int]]) -> list[store.Memory]:
+    """The matches that are still as matched: they may have changed during the lookup."""
+    found = []
+    for memory_id, revision in matches[:2]:
+        try:
+            m = store.get(memory_id)
+        except (store.MemoryForgotten, store.MemoryNotFound):
+            continue
+        if m.revision == revision and not m.sensitive and m.scope == "global":
+            found.append(m)
+    return found
+
+
+def _lookup(query: str, cache: str) -> list[store.Memory]:
+    # The recheck reads the database too, so it belongs inside the bounded wait.
     try:
-        return embeddings.related(query, cache)
+        return _recheck(embeddings.related(query, cache))
     finally:
         _busy.release()
 
 
-def _memory_message(
-    context: LLMContext, matches: list[tuple[int, int]]
-) -> LLMContextMessage | None:
+def _memory_message(context: LLMContext, memories: list[store.Memory]) -> LLMContextMessage | None:
     # The startup briefing is an injected message that quotes its summaries as JSON.
     injected = [
         str(m.get("content"))
@@ -47,14 +59,7 @@ def _memory_message(
         if isinstance(m, dict) and is_injected(context, m)
     ]
     found = []
-    for memory_id, revision in matches[:2]:
-        # It may have changed while the lookup ran.
-        try:
-            m = store.get(memory_id)
-        except (store.MemoryForgotten, store.MemoryNotFound):
-            continue
-        if m.revision != revision or m.sensitive or m.scope != "global":
-            continue
+    for m in memories:
         if any(json.dumps(m.summary, ensure_ascii=False) in text for text in injected):
             continue
         found.append({"summary": m.summary, "scope": m.scope})
@@ -78,6 +83,7 @@ class AutoRecall(FrameProcessor):
         self._timeout = timeout
         self._turn = None  # the last message of the newest context frame seen
         self._added: tuple[LLMContext, LLMContextMessage] | None = None
+        self.queries: set[str] = set()  # looked-up user text, to keep out of the log
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -108,6 +114,7 @@ class AutoRecall(FrameProcessor):
         query = turn.get("content")
         if not isinstance(query, str) or not query.strip() or bare_command(query):
             return
+        self.queries.add(query)
         if not _busy.acquire(blocking=False):
             return
         try:
@@ -130,18 +137,21 @@ class AutoRecall(FrameProcessor):
         self._added = context, message
 
 
-def _redact_logs(llm: OpenAILLMService) -> None:
-    """Pipecat logs the whole context at DEBUG; keep recalled summaries out of that line."""
+def _redact_logs(llm: OpenAILLMService, queries: set[str]) -> None:
+    """Pipecat logs the whole context at DEBUG; keep summaries and queries out of that line."""
     adapter = llm.get_llm_adapter()
     original = adapter.get_messages_for_logging
 
     def redacted(context):
-        return [
-            {**m, "content": "[recalled memory]"}
-            if str(m.get("content", "")).startswith(_PREFIX)
-            else m
-            for m in original(context)
-        ]
+        shown = []
+        for m in original(context):
+            content = m.get("content")
+            if str(content).startswith(_PREFIX):
+                m = {**m, "content": "[recalled memory]"}
+            elif m.get("role") == "user" and isinstance(content, str) and content in queries:
+                m = {**m, "content": "[looked-up text]"}
+            shown.append(m)
+        return shown
 
     adapter.get_messages_for_logging = redacted
 
@@ -149,7 +159,8 @@ def _redact_logs(llm: OpenAILLMService) -> None:
 def auto_recall(llm: OpenAILLMService) -> list[FrameProcessor]:
     """The pipeline step if it is switched on, otherwise nothing."""
     cache = os.getenv("JARVIE_MEMORY_MODEL_CACHE")
-    if os.getenv("JARVIE_MEMORY_AUTO_RECALL") != "1" or not cache:
+    if os.getenv("JARVIE_MEMORY_AUTO_RECALL") != "1" or not cache or not os.path.isdir(cache):
         return []
-    _redact_logs(llm)
-    return [AutoRecall(cache)]
+    step = AutoRecall(cache)
+    _redact_logs(llm, step.queries)
+    return [step]
