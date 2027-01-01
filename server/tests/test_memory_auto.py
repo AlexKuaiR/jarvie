@@ -20,7 +20,7 @@ from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.tests.utils import SleepFrame, run_test
 from test_interruptions import _converse, _cut_with, _say
 
-from jarvie import tools
+from jarvie import db, tools
 from jarvie.memory import auto, embeddings, store
 from jarvie.memory.intent import mark_injected, mark_point, user_turns_since
 from jarvie.memory.tools import remember
@@ -136,6 +136,43 @@ def test_a_change_during_the_lookup_drops_the_memory(monkeypatch, change):
     context = _context("plan")
     _run(context)
     assert len(context.get_messages()) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda i: store.forget(i),
+        lambda i: store.set_sensitive(i, True, expected_revision=1),
+    ],
+    ids=["forgotten", "sensitive"],
+)
+def test_matches_are_rechecked_in_one_snapshot(monkeypatch, change):
+    first, second = _save("First thing"), _save("Second thing")
+    connect, decode = db.connect, store._decode
+    armed, changed = threading.Event(), threading.Event()
+
+    def impatient_connect():
+        conn = connect()
+        # forget() checkpoints past our open read: report busy at once, don't wait 5s.
+        conn.execute("PRAGMA busy_timeout=0")
+        return conn
+
+    def decode_then_change(conn, row):
+        memory = decode(conn, row)
+        if armed.is_set() and not changed.is_set():  # the first match has just been read
+            changed.set()
+            change(first)
+            change(second)  # shows whether the second is read before or after the change
+        return memory
+
+    monkeypatch.setattr(db, "connect", impatient_connect)
+    monkeypatch.setattr(store, "_decode", decode_then_change)
+    _lookup_returns(monkeypatch, first, second, during=armed.set)
+    context = _context("plan")
+    _run(context, auto.AutoRecall("cache", timeout=5))
+    assert changed.is_set()
+    added = str(context.get_messages()[:-1])
+    assert "First thing" in added and "Second thing" in added
 
 
 def test_expired_is_dropped_and_no_recent_fallback(monkeypatch):
@@ -282,20 +319,20 @@ def test_timeout_proceeds_with_one_lookup_in_flight(monkeypatch):
 def test_a_slow_recheck_stays_within_the_wait(monkeypatch):
     _lookup_returns(monkeypatch, _save("Studies at night"))
     matched, release = threading.Event(), threading.Event()
-    related, get = embeddings.related, store.get
+    related, decode = embeddings.related, store._decode
 
     def related_then_slow_reads(query, cache):
         matches = related(query, cache)
         matched.set()
         return matches
 
-    def slow_get(memory_id):
+    def slow_decode(conn, row):
         if matched.is_set():  # only the recheck's read, not the fake lookup's own
             release.wait(5)
-        return get(memory_id)
+        return decode(conn, row)
 
     monkeypatch.setattr(embeddings, "related", related_then_slow_reads)
-    monkeypatch.setattr(store, "get", slow_get)
+    monkeypatch.setattr(store, "_decode", slow_decode)
     context = _context("plan my evening")
 
     async def run():

@@ -33,13 +33,17 @@ _busy = threading.Lock()
 def _recheck(matches: list[tuple[int, int]]) -> list[store.Memory]:
     """The matches that are still as matched: they may have changed during the lookup."""
     found = []
-    for memory_id, revision in matches[:2]:
-        try:
-            m = store.get(memory_id)
-        except (store.MemoryForgotten, store.MemoryNotFound):
-            continue
-        if m.revision == revision and not m.sensitive and m.scope == "global":
-            found.append(m)
+    # One snapshot for all of them, so a change can't land between two reads.
+    with store._read() as conn:
+        now = store._ts()
+        for memory_id, revision in matches[:2]:
+            row = conn.execute(
+                f"""SELECT m.* FROM memories m WHERE m.id = ? AND m.revision = ?
+                    AND m.scope = 'global' AND {store._LIVE}""",
+                (memory_id, revision, now, False),
+            ).fetchone()
+            if row is not None:
+                found.append(store._decode(conn, row))
     return found
 
 

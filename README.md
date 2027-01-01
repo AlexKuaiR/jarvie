@@ -194,7 +194,8 @@ Limitations:
 - Memories already in the startup briefing are not added again. Project, person or other
   non-global memories are never used, though they can take one of the two match slots.
 - After "stop" and then "continue", the rest of the reply is generated without the memory.
-- A memory edited or forgotten during a turn stays in that turn's context until it ends.
+- A memory edited, forgotten or marked sensitive after the final check before sending is still
+  sent, and stays in that turn's context until it ends.
 
 ## Usage bars
 
