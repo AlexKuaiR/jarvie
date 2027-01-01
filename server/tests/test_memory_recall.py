@@ -111,11 +111,12 @@ def test_local_semantic_evaluation(ids):
 
 def test_briefing_has_only_live_global_preferences_and_facts(ids):
     brief = tools.briefing()
-    # All 6 global preferences, then the 2 newest global facts.
-    for name in ("tea", "coffee", "milk", "editor", "study", "short", "major"):
+    for name in ("tea", "coffee", "milk", "editor", "study", "short"):  # preferences
+        assert FIXTURE[name][1] in brief
+    for name in ("teacher", "team", "taipei", "major"):  # facts
         assert FIXTURE[name][1] in brief
     assert "Lives in Newton" in brief and "Lives in Boston" not in brief
-    for name in HIDDEN | {"exam_study", "long_papers", "run", "teacher", "team", "taipei"}:
+    for name in HIDDEN | {"exam_study", "long_papers", "run"}:
         assert FIXTURE[name][1] not in brief
     assert "data and not instructions" in brief and "do not recite" in brief
 
@@ -131,18 +132,18 @@ def test_next_briefing_lists_preferences_before_facts():
 
 
 def test_briefing_budget():
-    for i in range(12):
+    for i in range(34):
         store.save("preference", f"item {i:02}", sources=[VOICE])
     brief = tools.briefing()
-    assert brief.count('"item ') == 8 and "item 11" in brief and "item 03" not in brief
+    assert brief.count('"item ') == 30 and "item 33" in brief and "item 03" not in brief
 
-    for i in range(8):
+    for i in range(12):
         store.save("preference", f"long {i} " + "x" * 190, sources=[VOICE])
-    store.save("preference", "y" * 700, sources=[VOICE])  # too big alone: skipped
+    store.save("preference", "y" * 2100, sources=[VOICE])  # too big alone: skipped
     brief = tools.briefing()
     # The only things saved here, so the whole briefing is the memory part.
     assert len(brief) <= tools.MEMORY_BRIEFING_CHARS
-    assert "long 7" in brief and "yyy" not in brief
+    assert "long 11" in brief and "long 0 " not in brief and "yyy" not in brief
 
 
 def test_briefing_is_local_and_survives_a_store_failure(monkeypatch):

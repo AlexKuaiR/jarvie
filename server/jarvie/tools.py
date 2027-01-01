@@ -13,8 +13,8 @@ from .reminders.tools import change_reminder, create_reminder, list_reminders
 from .tasks import list_tasks
 from .tasks.tools import item_dict
 
-MEMORY_BRIEFING_ITEMS = 8
-MEMORY_BRIEFING_CHARS = 600
+MEMORY_BRIEFING_ITEMS = 30
+MEMORY_BRIEFING_CHARS = 2000
 
 
 def _memory_text(summaries: list[str]) -> str:
