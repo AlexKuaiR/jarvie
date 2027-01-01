@@ -139,7 +139,7 @@ def test_strategy_follows_bot_speech():
     asyncio.run(run())
 
 
-def _converse(frames, timeout=10.0):
+def _converse(frames, timeout=10.0, after_gate=()):
     """Feed frames through the wake gate, user aggregator and pause gate, wired as in bot.py.
 
     Returns the user texts in the context, the last user text of each LLM run, the context,
@@ -181,7 +181,7 @@ def _converse(frames, timeout=10.0):
             )
         ),
     )
-    pipeline = Pipeline([user, PauseGate(reply, on_dismiss=wake.sleep), Llm()])
+    pipeline = Pipeline([user, PauseGate(reply, on_dismiss=wake.sleep), *after_gate, Llm()])
     asyncio.run(run_test(pipeline, frames_to_send=[*frames, SleepFrame(0.6)]))
     said = [m["content"] for m in context.get_messages() if m.get("role") == "user"]
     return said, asked, context, wake

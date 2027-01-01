@@ -29,6 +29,10 @@ def mark_injected(context: LLMContext, message: Any) -> None:
     _injected.setdefault(context, {})[id(message)] = message
 
 
+def is_injected(context: LLMContext, message: Any) -> bool:
+    return id(message) in _injected.get(context, {})
+
+
 def mark_point(context: LLMContext, key: str) -> None:
     """Record every current message as seen for `key`."""
     seen = _points.setdefault(context, {}).setdefault(key, {})

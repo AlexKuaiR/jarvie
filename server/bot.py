@@ -61,6 +61,7 @@ from jarvie.config import TZ
 from jarvie.interruptions import CommandStart, CutReply, PauseGate
 from jarvie.job_notices import JobWatcher, watch_jobs
 from jarvie.job_tools import JOB_TOOLS
+from jarvie.memory.auto import auto_recall
 from jarvie.memory.intent import mark_injected
 from jarvie.memory.tools import MEMORY_TOOLS
 from jarvie.outreach.tools import OUTREACH_TOOLS
@@ -242,6 +243,7 @@ async def run_bot(transport: BaseTransport):
             SleepCommand(),
             user_aggregator,
             PauseGate(reply, on_dismiss=wake.sleep),
+            *auto_recall(llm),
             llm,
             tts,
             transport.output(),

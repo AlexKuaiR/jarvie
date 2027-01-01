@@ -169,6 +169,31 @@ correction, sensitivity change or deletion. Sensitive lookups remain keyword-onl
 The model runs offline. Unset `JARVIE_MEMORY_MODEL_CACHE` to disable semantic lookup.
 If the model is unavailable, Jarvie falls back to keywords.
 
+#### Automatic recall (off by default)
+
+With the model set up as above, Jarvie can also use a related memory without being asked,
+so "help me plan my evening" can draw on a saved study preference. Enable it in the bot's
+shell, then restart; unset it to disable it. It needs both variables.
+
+```sh
+export JARVIE_MEMORY_AUTO_RECALL=1
+```
+
+Matching runs locally, but **the matched summaries are sent to the configured OpenAI service**
+with that turn. Only live, non-sensitive, `global` memories are used, at most two, and they are
+removed before the next turn or on interruption. Pipecat's debug log shows them as
+`[recalled memory]`, though a reply that repeats one is logged like any reply.
+
+Limitations:
+
+- A turn waits at most 250 ms. The first lookup after a start, or after many new memories,
+  can take longer and get nothing.
+- Matching is approximate: it can miss a relevant memory or supply an irrelevant one.
+- Memories already in the startup briefing are not added again. Project, person or other
+  non-global memories are never used, though they can take one of the two match slots.
+- After "stop" and then "continue", the rest of the reply is generated without the memory.
+- A memory edited or forgotten during a turn stays in that turn's context until it ends.
+
 ## Usage bars
 
 The voice client (`http://localhost:7860/client`) has a **Usage** button in the bottom-left corner.
