@@ -63,14 +63,11 @@ def related(query: str, cache: str) -> list[tuple[int, int]]:
 
         # MiniLM returns unit vectors, so their dot product is cosine similarity.
         q = next(iter(model.embed([query])))
-        ranked = sorted(
-            ((float(vectors[r["id"]] @ q), r["id"], r["revision"]) for r in rows),
-            reverse=True,
-        )
+        scored = ((float(vectors[r["id"]] @ q), r["id"], r["revision"]) for r in rows)
+        # An invalid score must not take a top slot or serve as the runner-up.
+        ranked = sorted((s for s in scored if np.isfinite(s[0])), reverse=True)
         matches = []
         for score, mid, revision in ranked[:2]:
-            if not np.isfinite(score):
-                continue
             # Accept a weaker match only if it clearly beats a runner-up.
             if score < 0.45 and not (
                 len(ranked) > 1 and score >= 0.30 and score - ranked[1][0] >= 0.15

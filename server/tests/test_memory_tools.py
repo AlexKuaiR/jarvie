@@ -385,3 +385,30 @@ def test_related_recall_failure_and_concurrent_forget(monkeypatch):
 
     monkeypatch.setattr(embeddings, "related", stale)
     assert not call(recall_memory, greeted(), query="Neovim")["found"]
+
+
+@pytest.mark.parametrize(
+    ("scores", "expected"),
+    [
+        ([0.35], []),
+        ([0.35, float("-inf")], []),
+        ([0.35, 0.1], [0]),
+        ([float("inf"), float("inf"), 0.9], [2]),
+        ([float("nan"), float("nan"), 0.9], [2]),
+    ],
+)
+def test_related_ranks_only_finite_scores(monkeypatch, scores, expected):
+    import numpy as np
+
+    from jarvie.memory import embeddings
+
+    source = store.Source("voice", "synthetic")
+    ids = [store.save("fact", f"memory {i}", sources=[source]) for i in range(len(scores))]
+    vectors = {f"memory {i}": [score] for i, score in enumerate(scores)} | {"query": [1.0]}
+
+    class Model:
+        def embed(self, texts):
+            return iter(np.array([vectors[t] for t in texts], dtype="f"))
+
+    monkeypatch.setattr(embeddings, "_model", lambda cache: Model())
+    assert embeddings.related("query", "fake") == [(ids[i], 1) for i in expected]
