@@ -69,6 +69,8 @@ def related(query: str, cache: str) -> list[tuple[int, int]]:
         )
         matches = []
         for score, mid, revision in ranked[:2]:
+            if not np.isfinite(score):
+                continue
             # Accept a weaker match only if it clearly beats a runner-up.
             if score < 0.45 and not (
                 len(ranked) > 1 and score >= 0.30 and score - ranked[1][0] >= 0.15

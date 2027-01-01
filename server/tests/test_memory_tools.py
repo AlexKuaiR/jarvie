@@ -335,6 +335,8 @@ def test_related_recall_cache_and_privacy(monkeypatch):
         def embed(self, texts):
             assert threading.get_ident() != main
             calls.append(texts)
+            if texts == ["invalid"]:
+                return iter([np.array([np.nan, 0])])
             return iter(np.array([[1, 0] for _ in texts], dtype="f"))
 
     monkeypatch.setenv("JARVIE_MEMORY_MODEL_CACHE", "fake")
@@ -349,6 +351,7 @@ def test_related_recall_cache_and_privacy(monkeypatch):
     assert lookup() == [{"id": mid, "revision": 1, "summary": "oat milk", "related": True}]
     assert lookup("oat") == [{"id": mid, "revision": 1, "summary": "oat milk"}]
     assert calls == [["oat milk"], ["dairy"], ["oat"]]
+    assert not call(recall_memory, greeted(), query="invalid")["found"]
     store.correct(mid, "soy milk", expected_revision=1, source=source)
     assert lookup()[0]["summary"] == "soy milk"
     assert calls[-2] == ["soy milk"]
