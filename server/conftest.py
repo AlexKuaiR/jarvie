@@ -46,5 +46,6 @@ def no_real_worker_autostart(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_real_dotenv(monkeypatch):
     """Tests must never load server/.env (live credentials, worker autostart)."""
+    monkeypatch.delenv("JARVIE_MEMORY_MODEL_CACHE", raising=False)
     monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **kw: False)
     monkeypatch.setattr(config, "ENV_FILE", config.ENV_FILE.with_name("no-env-in-tests"))

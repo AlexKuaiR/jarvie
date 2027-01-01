@@ -321,3 +321,64 @@ def test_bot_registers_tools_and_guidance():
     ):
         assert rule in text
     assert "Say one only when the user directly asks about it." in text
+
+
+def test_related_recall_cache_and_privacy(monkeypatch):
+    import numpy as np
+
+    from jarvie.memory import embeddings
+
+    calls = []
+    main = threading.get_ident()
+
+    class Model:
+        def embed(self, texts):
+            assert threading.get_ident() != main
+            calls.append(texts)
+            return iter(np.array([[1, 0] for _ in texts], dtype="f"))
+
+    monkeypatch.setenv("JARVIE_MEMORY_MODEL_CACHE", "fake")
+    monkeypatch.setattr(embeddings, "_model", lambda cache: Model())
+    source = store.Source("voice", "private source")
+    mid = store.save("preference", "oat milk", sources=[source])
+    store.save("fact", "secret", sources=[source], sensitive=True)
+
+    def lookup(query="dairy"):
+        return call(recall_memory, greeted(), query=query)["memories"]
+
+    assert lookup() == [{"id": mid, "revision": 1, "summary": "oat milk", "related": True}]
+    assert lookup("oat") == [{"id": mid, "revision": 1, "summary": "oat milk"}]
+    assert calls == [["oat milk"], ["dairy"], ["oat"]]
+    store.correct(mid, "soy milk", expected_revision=1, source=source)
+    assert lookup()[0]["summary"] == "soy milk"
+    assert calls[-2] == ["soy milk"]
+    store.set_sensitive(mid, True, expected_revision=2)
+    assert lookup() == []
+    with store._read() as conn:
+        assert not conn.execute("SELECT * FROM memory_embeddings").fetchall()
+    store.set_sensitive(mid, False, expected_revision=3)
+    assert lookup()[0]["revision"] == 4
+    store.forget(mid)
+    with store._read() as conn:
+        assert not conn.execute("SELECT * FROM memory_embeddings").fetchall()
+
+
+def test_related_recall_failure_and_concurrent_forget(monkeypatch):
+    from jarvie.memory import embeddings
+
+    source = store.Source("voice", "synthetic")
+    mid = store.save("fact", "Neovim", sources=[source])
+    monkeypatch.setenv("JARVIE_MEMORY_MODEL_CACHE", "fake")
+
+    def unavailable(cache):
+        raise ImportError()
+
+    monkeypatch.setattr(embeddings, "_model", unavailable)
+    assert call(recall_memory, greeted(), query="Neovim")["found"]
+
+    def stale(query, cache):
+        store.forget(mid)
+        return [(mid, 1)]
+
+    monkeypatch.setattr(embeddings, "related", stale)
+    assert not call(recall_memory, greeted(), query="Neovim")["found"]

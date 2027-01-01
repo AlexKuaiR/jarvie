@@ -150,6 +150,25 @@ For contributor checks, Docker, and Serena, see [Local development setup](docs/d
 
 To start the local dashboard, run `uv run python -m jarvie.dashboard` from `server/`.
 
+### Optional semantic memory recall
+
+For explicit voice lookups, Jarvie can supplement keyword matches with up to two
+related memories. From `server/`, install the optional extra and download MiniLM once
+to a private directory. Export the cache path in the bot's shell to enable it.
+
+```sh
+uv sync --locked --extra semantic
+export JARVIE_MEMORY_MODEL_CACHE="$HOME/.cache/jarvie-memory"
+uv run --no-sync python -c 'import os; from fastembed import TextEmbedding; TextEmbedding("sentence-transformers/all-MiniLM-L6-v2", cache_dir=os.environ["JARVIE_MEMORY_MODEL_CACHE"])'
+uv run --no-sync bot.py
+```
+
+The first lookup can take longer while the local model encodes active, unexpired,
+non-sensitive summaries. Vectors stay in the same SQLite database and are removed on
+correction, sensitivity change or deletion. Sensitive lookups remain keyword-only.
+The model runs offline. Unset `JARVIE_MEMORY_MODEL_CACHE` to disable semantic lookup.
+If the model is unavailable, Jarvie falls back to keywords.
+
 ## Usage bars
 
 The voice client (`http://localhost:7860/client`) has a **Usage** button in the bottom-left corner.
@@ -178,6 +197,10 @@ server/.venv/bin/python -m pytest server -q   # tests (Google and the real datab
 server/.venv/bin/ruff check server            # lint (import order)
 server/.venv/bin/ruff format server           # format
 ```
+
+To compare keyword and hybrid recall on synthetic memories after the MiniLM setup, run
+`JARVIE_EVAL_MODEL_CACHE="$JARVIE_MEMORY_MODEL_CACHE" server/.venv/bin/pytest server/tests/test_memory_recall.py -q -s`
+from the repo root.
 
 To check memory behavior against the real model without speech services, run
 `uv run python -m jarvie.memory.live_eval` from `server/`. It calls OpenAI with your key and uses

@@ -4,6 +4,7 @@ Exclusions are asserted. Relevance misses are only printed (run with -s), becaus
 search can't follow paraphrases.
 """
 
+import os
 import socket
 from datetime import UTC, datetime, timedelta
 
@@ -11,7 +12,7 @@ import pytest
 from loguru import logger
 
 from jarvie import tasks, tools
-from jarvie.memory import store
+from jarvie.memory import embeddings, store
 
 pytestmark = pytest.mark.usefixtures("temp_db")
 
@@ -91,6 +92,21 @@ def test_search_evaluation_set(ids):
         if expected - found:
             misses.append(f"{query!r} missed {sorted(expected - found)}")
     print(f"relevance misses: {len(misses)} of {len(QUERIES)} queries", *misses, sep="\n")
+
+
+@pytest.mark.skipif(not os.getenv("JARVIE_EVAL_MODEL_CACHE"), reason="requires local MiniLM")
+def test_local_semantic_evaluation(ids):
+    cache = os.environ["JARVIE_EVAL_MODEL_CACHE"]
+    names = {memory_id: name for name, memory_id in ids.items()}
+    misses = []
+    for query, (expected, excluded) in QUERIES.items():
+        found = {names[m.id] for m in store.search(query)}
+        found.update(names[mid] for mid, _ in embeddings.related(query, cache))
+        assert not found & (excluded | HIDDEN), query
+        if expected - found:
+            misses.append(query)
+    assert set(misses) <= {"what do I put in my coffee"}, misses
+    print(f"hybrid misses: {len(misses)} of {len(QUERIES)} queries", *misses, sep="\n")
 
 
 def test_briefing_has_only_live_global_preferences_and_facts(ids):

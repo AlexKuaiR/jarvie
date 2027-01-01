@@ -63,6 +63,16 @@ CREATE TABLE IF NOT EXISTS memory_revisions (
     PRIMARY KEY (memory_id, revision)
 );
 
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    memory_id INTEGER PRIMARY KEY REFERENCES memories(id),
+    revision INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    vector BLOB NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS invalidate_memory_embedding AFTER UPDATE ON memories BEGIN
+    DELETE FROM memory_embeddings WHERE memory_id = old.id;
+END;
+
 -- Full-text index over the summaries of active memories. The triggers keep it in sync,
 -- so code only writes to memories; a forgotten memory drops out of the index.
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
